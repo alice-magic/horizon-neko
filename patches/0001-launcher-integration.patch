@@ -1,6 +1,6 @@
-From 480202df6d4b6aad0620890ba3bfcd301cbfac4c Mon Sep 17 00:00:00 2001
+From 8fab647a0004f5873dc1ae1fb4faea3c7f860f96 Mon Sep 17 00:00:00 2001
 From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
-Date: Sat, 19 Dec 2026 02:11:32 +0700
+Date: Sat, 19 Dec 2026 04:47:57 +0700
 Subject: [PATCH] feat: launcher integration (window title, client brand, debug
  label, join notify)
 
@@ -8,13 +8,15 @@ Subject: [PATCH] feat: launcher integration (window title, client brand, debug
  crates/horizon-client/src/client_lib.rs       |  1 +
  .../src/game/interface/debug_lines.rs         |  6 +-
  .../src/game/runtime/loading_screen.rs        |  4 +-
+ .../src/game/runtime/split/windows.rs         |  9 +--
+ .../src/game/runtime/window_handler.rs        |  2 +-
  crates/horizon-client/src/launcher_env.rs     | 58 +++++++++++++++++++
  crates/horizon-client/src/net.rs              |  3 +-
- 5 files changed, 68 insertions(+), 4 deletions(-)
+ 7 files changed, 74 insertions(+), 9 deletions(-)
  create mode 100644 crates/horizon-client/src/launcher_env.rs
 
 diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
-index d5d8791..dca6528 100644
+index d5d8791071..dca6528f29 100644
 --- a/crates/horizon-client/src/client_lib.rs
 +++ b/crates/horizon-client/src/client_lib.rs
 @@ -145,6 +145,7 @@ pub mod music;
@@ -26,7 +28,7 @@ index d5d8791..dca6528 100644
  pub mod nether_portal;
  pub mod no_resources;
 diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
-index ec86a60..707e569 100644
+index ec86a607d6..707e569c6d 100644
 --- a/crates/horizon-client/src/game/interface/debug_lines.rs
 +++ b/crates/horizon-client/src/game/interface/debug_lines.rs
 @@ -72,8 +72,10 @@ impl Game<'_> {
@@ -43,7 +45,7 @@ index ec86a60..707e569 100644
                  "gpu_utilization" => d.line(overlay::gpu_line(self.gpu_utilization)),
                  "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 81d368e..c4212b0 100644
+index 81d368e53d..c4212b0420 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -107,7 +107,9 @@ impl Loading {
@@ -57,9 +59,58 @@ index 81d368e..c4212b0 100644
          // Wayland names the window by its app id, which the horizon.desktop entry matches.
          #[cfg(target_os = "linux")]
          let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+diff --git a/crates/horizon-client/src/game/runtime/split/windows.rs b/crates/horizon-client/src/game/runtime/split/windows.rs
+index c3195aebd3..aff1397539 100644
+--- a/crates/horizon-client/src/game/runtime/split/windows.rs
++++ b/crates/horizon-client/src/game/runtime/split/windows.rs
+@@ -464,10 +464,11 @@ impl<'a> Split<'a> {
+             1 if self.surfaces.len() == 1 => String::new(),
+             n => format!(" - Window {n}"),
+         };
++        let base = horizon_client::launcher_env::window_title();
+         if self.players() > 1 && !who.is_empty() {
+-            format!("Horizon{name} · {}", who.join(", "))
++            format!("{base}{name} · {}", who.join(", "))
+         } else {
+-            format!("Horizon{name}")
++            format!("{base}{name}")
+         }
+     }
+ 
+@@ -532,7 +533,7 @@ impl<'a> Split<'a> {
+                 // Its own title for a moment: `above_menu_bar` finds it by it.
+                 Some((at, size)) => {
+                     let attributes = attributes
+-                        .with_title(format!("Horizon {key}"))
++                        .with_title(format!("{} {key}", horizon_client::launcher_env::window_title()))
+                         .with_decorations(false)
+                         .with_position(at)
+                         .with_inner_size(size);
+@@ -560,7 +561,7 @@ impl<'a> Split<'a> {
+                             }
+                         }
+                     }
+-                    .with_title("Horizon")
++                    .with_title(horizon_client::launcher_env::window_title())
+                 }
+             };
+             let made = event_loop
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index e230325f5b..710d54cc39 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -589,7 +589,7 @@ impl ApplicationHandler for Game<'_> {
+         let size = self.options.window_size.map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
++            horizon_client::window::with_icon(Window::default_attributes().with_title(horizon_client::launcher_env::window_title()));
+         // Wayland names the window by its app id, which the horizon.desktop entry matches.
+         #[cfg(target_os = "linux")]
+         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
 diff --git a/crates/horizon-client/src/launcher_env.rs b/crates/horizon-client/src/launcher_env.rs
 new file mode 100644
-index 0000000..c23fb9c
+index 0000000000..c23fb9c260
 --- /dev/null
 +++ b/crates/horizon-client/src/launcher_env.rs
 @@ -0,0 +1,58 @@
@@ -122,7 +173,7 @@ index 0000000..c23fb9c
 +    }
 +}
 diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
-index dddb2f5..790615b 100644
+index dddb2f5f8a..790615bd22 100644
 --- a/crates/horizon-client/src/net.rs
 +++ b/crates/horizon-client/src/net.rs
 @@ -1373,6 +1373,7 @@ fn run(
@@ -142,3 +193,6 @@ index dddb2f5..790615b 100644
      w.data
  }
  
+-- 
+2.54.0.windows.1
+

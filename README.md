@@ -15,6 +15,8 @@ Nothing, unless the launcher that starts Horizon sets these environment variable
 | `HORIZON_CLIENT_BRAND` | The brand sent to servers that are not Horizon (Horizon servers still get `horizon`) | `vanilla` |
 | `HORIZON_DEBUG_LABEL` | Text after the version on the debug screen (F3) | nothing |
 | `HORIZON_JOIN_NOTIFY=stdout` | After the session service accepts a join, print `@horizon-joined <server hash>` on standard output | nothing |
+| `HORIZON_PLAYER_MARK_ICON` | A PNG (at most 64x64) drawn before marked players' names in the tab list and on name tags | no mark |
+| `HORIZON_PLAYER_MARK_LIST` | A text file of player UUIDs, one per line, that marks those players; reread when it changes | no mark |
 
 Neko Launcher sets all four. The server hash is the one the game already sends to
 Mojang's session service when it joins an online-mode server.
