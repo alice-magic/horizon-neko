@@ -1,5 +1,5 @@
 From 480202df6d4b6aad0620890ba3bfcd301cbfac4c Mon Sep 17 00:00:00 2001
-From: Aomsin <noreply@furimoe.com>
+From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 02:11:32 +0700
 Subject: [PATCH] feat: launcher integration (window title, client brand, debug
  label, join notify)
