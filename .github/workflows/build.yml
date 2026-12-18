@@ -1,0 +1,118 @@
+# Builds every new Horizon nightly with the Neko Launcher patches. Only the
+# game client is rebuilt: each archive is Horizon's own signed nightly archive
+# with horizon-client replaced by the patched build. The result is published
+# as a release of this repository, named after the nightly and PATCH_REVISION.
+name: build
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even when this nightly already has a release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      sha: ${{ steps.pick.outputs.sha }}
+      upstream: ${{ steps.pick.outputs.upstream }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force && 'yes' || '' }}
+        run: |
+          set -euo pipefail
+          release="$(gh api repos/horizon-rust/horizon/releases/tags/nightly)"
+          sha="$(jq -r .target_commitish <<<"$release")"
+          name="$(jq -r .name <<<"$release")"
+          date="$(sed -n 's/^Nightly \([0-9-]\{10\}\) .*/\1/p' <<<"$name")"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$date" ]] || { echo "unexpected nightly: $name"; exit 1; }
+          upstream="nightly-$date-${sha:0:7}"
+          tag="$upstream-neko$(cat PATCH_REVISION)"
+          build=true
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [[ -z "$FORCE" ]]; then
+            build=false
+          fi
+          echo "build=$build sha=$sha upstream=$upstream tag=$tag"
+          { echo "build=$build"; echo "sha=$sha"; echo "upstream=$upstream"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
+  client:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    name: client ${{ matrix.asset }}
+    continue-on-error: ${{ matrix.optional }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, asset: horizon-windows-x64.zip, exe: .exe, optional: false }
+          - { os: windows-11-arm, asset: horizon-windows-arm64.zip, exe: .exe, optional: true }
+          - { os: ubuntu-22.04, asset: horizon-linux-x86_64.tar.gz, exe: "", optional: false }
+          - { os: macos-15, asset: horizon-macos-arm64.zip, exe: "", optional: false }
+          - { os: macos-15, asset: horizon-macos-x64.zip, exe: "", target: x86_64-apple-darwin, optional: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: ALSA and udev headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - name: Patch and build horizon-client
+        run: ./patch-neko.sh --ref "${{ needs.resolve.outputs.sha }}" --dir horizon --build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Collect the client
+        run: |
+          mkdir -p out
+          cp "horizon/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/horizon-official${{ matrix.exe }}" "out/horizon-client${{ matrix.exe }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.asset }}
+          path: out/
+          retention-days: 3
+
+  release:
+    needs: [resolve, client]
+    # Optional platforms may fail; a required one failing leaves this nightly
+    # unreleased, so the next run tries it again.
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: clients
+      - name: Horizon's signed archives, with the patched client
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: ${{ needs.resolve.outputs.upstream }}
+        run: ./repack.sh "$UPSTREAM" clients dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          UPSTREAM: ${{ needs.resolve.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          notes="Horizon $UPSTREAM (horizon-rust/horizon@$SHA) with the patches in patches/ at ${GITHUB_SHA:0:7}."
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" dist/*
