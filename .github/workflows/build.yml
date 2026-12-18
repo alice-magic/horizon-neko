@@ -77,6 +77,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
       - name: Patch and build horizon-client
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./patch-neko.sh --ref "${{ needs.resolve.outputs.sha }}" --dir horizon --build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Collect the client
         run: |

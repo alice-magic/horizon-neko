@@ -25,7 +25,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 # The newest nightly: its release names the date and the commit it was built from.
-nightly_json="$(curl -fsSL https://api.github.com/repos/horizon-rust/horizon/releases/tags/nightly)"
+# A token (as in GitHub Actions) avoids the shared rate limit for anonymous calls.
+token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+nightly_json="$(curl -fsSL ${token:+-H "Authorization: Bearer $token"} https://api.github.com/repos/horizon-rust/horizon/releases/tags/nightly)"
 field() { printf '%s' "$nightly_json" | sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
 if [[ -z "$ref" ]]; then
   ref="$(field target_commitish)"
