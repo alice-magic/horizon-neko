@@ -10,6 +10,9 @@ set -euo pipefail
 
 upstream="$1"
 clients="$(cd "$2" && pwd)"
+for asset in horizon-windows-x64.zip horizon-linux-x86_64.tar.gz horizon-macos-arm64.zip; do
+  [[ -d "$clients/client-$asset" ]] || { echo "no client was built for $asset" >&2; exit 1; }
+done
 mkdir -p "$3"
 out="$(cd "$3" && pwd)"
 work="$(mktemp -d)"

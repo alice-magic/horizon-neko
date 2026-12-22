@@ -123,9 +123,10 @@ jobs:
 
   release:
     needs: [resolve, client]
-    # Optional platforms may fail; a required one failing leaves this nightly
-    # unreleased, so the next run tries it again.
-    if: needs.resolve.outputs.build == 'true'
+    # Optional platforms may fail, or find no free runner: that ends their job as
+    # cancelled, which would skip this one without !cancelled(). repack.sh stops when a
+    # required platform is missing, so the next run tries this nightly again.
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
