@@ -1,0 +1,202 @@
+From d3daa304ac99567e1fed0557f03e1b74eb6634c3 Mon Sep 17 00:00:00 2001
+From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 04:47:57 +0700
+Subject: [PATCH] feat: launcher integration (window title, client brand, debug
+ label, join notify)
+
+---
+ crates/horizon-client/src/client_lib.rs       |  1 +
+ .../src/game/interface/debug_lines.rs         |  6 +-
+ .../src/game/runtime/loading_screen.rs        |  4 +-
+ .../src/game/runtime/split/windows.rs         |  9 +--
+ .../src/game/runtime/window_handler.rs        |  2 +-
+ crates/horizon-client/src/launcher_env.rs     | 58 +++++++++++++++++++
+ crates/horizon-client/src/net.rs              |  7 ++-
+ 7 files changed, 77 insertions(+), 10 deletions(-)
+ create mode 100644 crates/horizon-client/src/launcher_env.rs
+
+diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
+index cd4d9063ce..9e76b9f600 100644
+--- a/crates/horizon-client/src/client_lib.rs
++++ b/crates/horizon-client/src/client_lib.rs
+@@ -147,6 +147,7 @@ pub mod music;
+ pub mod native_client_hooks;
+ pub mod native_stack_hooks;
+ pub mod neoforge_mob_maps;
++pub mod launcher_env;
+ pub mod net;
+ pub mod nether_portal;
+ pub mod no_resources;
+diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
+index ec86a607d6..707e569c6d 100644
+--- a/crates/horizon-client/src/game/interface/debug_lines.rs
++++ b/crates/horizon-client/src/game/interface/debug_lines.rs
+@@ -72,8 +72,10 @@ impl Game<'_> {
+                 }
+                 "fps" => self.debug_fps_line(d),
+                 "game_version" => d.priority(format!(
+-                    "Minecraft {v} ({v}/horizon)",
+-                    v = horizon_client::save::VERSION_NAME
++                    "Minecraft {v} ({v}/horizon){label}",
++                    v = horizon_client::save::VERSION_NAME,
++                    label = horizon_client::launcher_env::debug_label()
++                        .map_or(String::new(), |label| format!(" {label}"))
+                 )),
+                 "gpu_utilization" => d.line(overlay::gpu_line(self.gpu_utilization)),
+                 "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index e15ff499bd..db9f011feb 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -120,7 +120,9 @@ impl Loading {
+             .map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
++            horizon_client::window::with_icon(
++            Window::default_attributes().with_title(horizon_client::launcher_env::window_title()),
++        );
+         // Wayland names the window by its app id, which the horizon.desktop entry matches.
+         #[cfg(target_os = "linux")]
+         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+diff --git a/crates/horizon-client/src/game/runtime/split/windows.rs b/crates/horizon-client/src/game/runtime/split/windows.rs
+index 1e51309654..b1d4a10d9f 100644
+--- a/crates/horizon-client/src/game/runtime/split/windows.rs
++++ b/crates/horizon-client/src/game/runtime/split/windows.rs
+@@ -472,10 +472,11 @@ impl<'a> Split<'a> {
+             1 if self.surfaces.len() == 1 => String::new(),
+             n => format!(" - {}", window_name(n)),
+         };
++        let base = horizon_client::launcher_env::window_title();
+         if self.players() > 1 && !who.is_empty() {
+-            format!("Horizon{name} · {}", who.join(", "))
++            format!("{base}{name} · {}", who.join(", "))
+         } else {
+-            format!("Horizon{name}")
++            format!("{base}{name}")
+         }
+     }
+ 
+@@ -540,7 +541,7 @@ impl<'a> Split<'a> {
+                 // Its own title for a moment: `above_menu_bar` finds it by it.
+                 Some((at, size)) => {
+                     let attributes = attributes
+-                        .with_title(format!("Horizon {key}"))
++                        .with_title(format!("{} {key}", horizon_client::launcher_env::window_title()))
+                         .with_decorations(false)
+                         .with_position(at)
+                         .with_inner_size(size);
+@@ -568,7 +569,7 @@ impl<'a> Split<'a> {
+                             }
+                         }
+                     }
+-                    .with_title("Horizon")
++                    .with_title(horizon_client::launcher_env::window_title())
+                 }
+             };
+             let made = event_loop
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index 92e370d036..5d0432c217 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -625,7 +625,7 @@ impl ApplicationHandler for Game<'_> {
+         let size = self.options.window_size.map(f64::from);
+         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
++            horizon_client::window::with_icon(Window::default_attributes().with_title(horizon_client::launcher_env::window_title()));
+         // Wayland names the window by its app id, which the horizon.desktop entry matches.
+         #[cfg(target_os = "linux")]
+         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+diff --git a/crates/horizon-client/src/launcher_env.rs b/crates/horizon-client/src/launcher_env.rs
+new file mode 100644
+index 0000000000..c23fb9c260
+--- /dev/null
++++ b/crates/horizon-client/src/launcher_env.rs
+@@ -0,0 +1,58 @@
++//! What a launcher that starts Horizon may set in its environment. Each value
++//! is optional: without it Horizon behaves exactly as it does on its own.
++
++use std::sync::OnceLock;
++
++/// A short single-line text from the environment, or `None`.
++fn text(name: &str) -> Option<String> {
++    clean(std::env::var(name).ok())
++}
++
++fn clean(value: Option<String>) -> Option<String> {
++    value.filter(|t| !t.trim().is_empty() && t.len() <= 128 && !t.chars().any(char::is_control))
++}
++
++/// HORIZON_WINDOW_TITLE: the window's title, "Horizon" by default.
++pub fn window_title() -> &'static str {
++    static TITLE: OnceLock<String> = OnceLock::new();
++    TITLE.get_or_init(|| text("HORIZON_WINDOW_TITLE").unwrap_or_else(|| "Horizon".into()))
++}
++
++/// HORIZON_CLIENT_BRAND: the brand announced to servers that are not Horizon,
++/// vanilla's "vanilla" by default. Horizon servers still get "horizon".
++pub fn client_brand() -> &'static str {
++    static BRAND: OnceLock<String> = OnceLock::new();
++    BRAND.get_or_init(|| text("HORIZON_CLIENT_BRAND").unwrap_or_else(|| "vanilla".into()))
++}
++
++/// HORIZON_DEBUG_LABEL: shown after the version on the debug screen.
++pub fn debug_label() -> Option<&'static str> {
++    static LABEL: OnceLock<Option<String>> = OnceLock::new();
++    LABEL.get_or_init(|| text("HORIZON_DEBUG_LABEL")).as_deref()
++}
++
++/// HORIZON_JOIN_NOTIFY=stdout: after the session service accepted a join, tell
++/// the launcher on standard output which server hash this account joined.
++pub fn joined(server_hash: &str) {
++    static NOTIFY: OnceLock<bool> = OnceLock::new();
++    if *NOTIFY.get_or_init(|| std::env::var_os("HORIZON_JOIN_NOTIFY").is_some_and(|v| v == "stdout")) {
++        use std::io::Write;
++        let mut out = std::io::stdout().lock();
++        let _ = writeln!(out, "@horizon-joined {server_hash}");
++        let _ = out.flush();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::clean;
++
++    #[test]
++    fn keeps_only_short_single_line_text() {
++        assert_eq!(clean(Some("Neko Launcher 26.3".into())).as_deref(), Some("Neko Launcher 26.3"));
++        assert_eq!(clean(None), None);
++        assert_eq!(clean(Some("  ".into())), None);
++        assert_eq!(clean(Some("two\nlines".into())), None);
++        assert_eq!(clean(Some("x".repeat(129))), None);
++    }
++}
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index 7f4ad12ddb..392318ae24 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1414,7 +1414,10 @@ fn join_server_waiting(
+             return Err(aborted(lang));
+         }
+         match crate::auth::join_server(account, hash) {
+-            Ok(()) => return Ok(None),
++            Ok(()) => {
++                crate::launcher_env::joined(hash);
++                return Ok(None);
++            }
+             Err(error) => {
+                 let retry_after = error.retry_after();
+                 if matches!(error, crate::auth::JoinError::RateLimited { .. })
+@@ -3055,7 +3058,7 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>)
+ /// `ClientBrandRetriever.getClientModName`: vanilla's default client brand.
+ fn brand() -> Vec<u8> {
+     let mut w = horizon_protocol::buf::Writer::new();
+-    w.string("vanilla");
++    w.string(crate::launcher_env::client_brand());
+     w.data
+ }
+ 
+-- 
+2.54.0.windows.1
+

@@ -18,7 +18,7 @@ Nothing, unless the launcher that starts Horizon sets these environment variable
 | `HORIZON_PLAYER_MARK_ICON` | A PNG (at most 64x64) drawn before marked players' names in the tab list and on name tags | no mark |
 | `HORIZON_PLAYER_MARK_LIST` | A text file of player UUIDs, one per line, that marks those players; reread when it changes | no mark |
 
-Neko Launcher sets all four. The server hash is the one the game already sends to
+Neko Launcher sets all of them. The server hash is the one the game already sends to
 Mojang's session service when it joins an online-mode server.
 
 ## Build it yourself
@@ -41,6 +41,16 @@ Options: `--ref <commit>` (a full commit of horizon-rust/horizon), `--dir <path>
 the Rust toolchain Horizon pins. On Linux, install the ALSA and udev headers
 (`libasound2-dev libudev-dev`) first.
 
+## Patch sets
+
+Each folder in [`patches/`](patches/) holds the same changes for one Minecraft line
+(`26.3`, `26.4`, ...). `patch-neko` tries the newest line first and takes the first set that
+applies as a whole; when none does, it changes nothing and exits with code 3.
+
+When Horizon changes code a set touches, rebase that set. When Horizon moves to a new
+Minecraft line and the newest set no longer applies, add a folder and keep the older ones:
+they are the source of the builds already released.
+
 ## Releases
 
 [`build.yml`](.github/workflows/build.yml) checks for a new Horizon nightly every three
@@ -49,6 +59,13 @@ nightly archives (after checking Horizon's signature) and replaces only `horizon
 in them. The result is a release here named `nightly-<date>-<commit>-neko<revision>`,
 where the revision is [`PATCH_REVISION`](PATCH_REVISION). Neko Launcher installs these
 builds from its own CDN, signed with its own key.
+
+There is one revision for all sets. Raise it only to build the current nightly again,
+because the patches it was released with changed. A new set, or a set rebased for a nightly
+that has no release yet, needs no new revision.
+
+Before anything is built, the workflow checks that a patch set applies to the nightly. If
+none does, it opens an issue named after that nightly and builds nothing.
 
 ## License
 

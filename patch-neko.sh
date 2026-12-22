@@ -6,6 +6,8 @@
 #   ./patch-neko.sh                      newest Horizon nightly into ./horizon
 #   ./patch-neko.sh --build              ... and build horizon-client
 #   ./patch-neko.sh --ref <commit> --dir <path> --target <rust triple> --build
+#
+# Exit code 3: no patch set applies to that Horizon commit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +21,7 @@ while [[ $# -gt 0 ]]; do
     --dir) dir="$2"; shift 2 ;;
     --target) target="$2"; shift 2 ;;
     --build) build=1; shift ;;
-    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -46,10 +48,22 @@ fi
 git fetch -q --depth 1 origin "$ref"
 git checkout -q --force FETCH_HEAD
 git clean -q -fdx -e target
-for patch in "$here"/patches/*.patch; do
-  git apply --whitespace=nowarn "$patch"
-  echo "applied $(basename "$patch")"
+# One patch set per Minecraft line, newest first. git apply takes a whole set or
+# nothing, so a set that does not fit leaves the tree untouched.
+applied=""
+for set in $(ls "$here/patches" | sort -rV); do
+  if cat "$here/patches/$set"/*.patch | git apply --whitespace=nowarn - 2>/dev/null; then
+    applied="$set"
+    break
+  fi
 done
+if [[ -z "$applied" ]]; then
+  nightly="$ref"
+  [[ "$ref" == "$(field target_commitish)" ]] && nightly="nightly-$date-${ref:0:7}"
+  echo "no patch set in patches/ applies to Horizon $nightly" >&2
+  exit 3
+fi
+echo "applied patches/$applied"
 
 [[ "$build" == 1 ]] || exit 0
 

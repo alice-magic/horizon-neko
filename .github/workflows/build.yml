@@ -24,7 +24,10 @@ concurrency:
 jobs:
   resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     outputs:
       build: ${{ steps.pick.outputs.build }}
       sha: ${{ steps.pick.outputs.sha }}
@@ -51,6 +54,26 @@ jobs:
           fi
           echo "build=$build sha=$sha upstream=$upstream tag=$tag"
           { echo "build=$build"; echo "sha=$sha"; echo "upstream=$upstream"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+      # Before five runners start. An issue, because nobody watches scheduled runs.
+      - name: Check that a patch set applies
+        if: steps.pick.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pick.outputs.sha }}
+          UPSTREAM: ${{ steps.pick.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          status=0
+          ./patch-neko.sh --ref "$SHA" --dir "$RUNNER_TEMP/horizon" || status=$?
+          # 3: no set applies. Anything else is a passing problem (the network), or success.
+          [[ "$status" == 3 ]] || exit "$status"
+          title="No patch set applies to Horizon $UPSTREAM"
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json title \
+            | jq --arg title "$title" 'map(select(.title == $title)) | length')"
+          if [[ "$open" == 0 ]]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "Nothing is built for horizon-rust/horizon@$SHA until a set in patches/ applies to it (see the README): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+          exit 1
 
   client:
     needs: resolve

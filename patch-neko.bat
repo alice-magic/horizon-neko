@@ -6,6 +6,8 @@ rem
 rem   patch-neko.bat                      newest Horizon nightly into .\horizon
 rem   patch-neko.bat --build              ... and build horizon-client.exe
 rem   patch-neko.bat --ref <commit> --dir <path> --target <rust triple> --build
+rem
+rem Exit code 3: no patch set applies to that Horizon commit.
 setlocal EnableExtensions EnableDelayedExpansion
 
 set "HERE=%~dp0"
@@ -43,10 +45,20 @@ if not exist .git (
 git fetch -q --depth 1 origin %REF% || goto fail
 git checkout -q --force FETCH_HEAD || goto fail
 git clean -q -fdx -e target
-for %%p in ("%HERE%\patches\*.patch") do (
-  git apply --whitespace=nowarn "%%~fp" || goto fail
-  echo applied %%~nxp
+rem One patch set per Minecraft line, newest first. git apply takes a whole set or
+rem nothing, so a set that does not fit leaves the tree untouched.
+for /f "usebackq" %%s in (`powershell -NoProfile -Command "Get-ChildItem -Directory -Name '%HERE%\patches' | Sort-Object { [version]$_ } -Descending"`) do (
+  type "%HERE%\patches\%%s\*.patch" 2>nul | git apply --whitespace=nowarn - 2>nul && (
+    echo applied patches\%%s
+    goto patched
+  )
 )
+set "NAME=%REF%"
+if "%REF%"=="%NIGHTLY%" set "NAME=nightly-%NDATE%-%REF:~0,7%"
+echo no patch set in patches\ applies to Horizon %NAME% 1>&2
+popd
+exit /b 3
+:patched
 
 if not "%BUILD%"=="1" (popd & exit /b 0)
 

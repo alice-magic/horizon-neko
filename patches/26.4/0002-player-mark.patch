@@ -1,0 +1,234 @@
+From 8b5bab4cd06c495f11cf04d126680e1781b02c87 Mon Sep 17 00:00:00 2001
+From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 04:47:58 +0700
+Subject: [PATCH] feat: a launcher's mark before chosen players' names
+
+HORIZON_PLAYER_MARK_ICON (a PNG, at most 64x64) and HORIZON_PLAYER_MARK_LIST (a file of player UUIDs, reread when it changes) put the icon before those players in the tab list and on name tags, as an inline atlas sprite.
+
+Co-Authored-By: Rina <rina@furimoe.com>
+---
+ crates/horizon-client-render/src/hud.rs       |   7 +-
+ .../src/launcher_mark.rs                      | 121 ++++++++++++++++++
+ crates/horizon-client-render/src/lib.rs       |   1 +
+ crates/horizon-client-render/src/tab_list.rs  |  10 +-
+ .../src/game/interface/names.rs               |   4 +
+ 5 files changed, 139 insertions(+), 4 deletions(-)
+ create mode 100644 crates/horizon-client-render/src/launcher_mark.rs
+
+diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
+index 6983b5266c..3eec97fa01 100644
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -1899,7 +1899,10 @@ impl HudAtlas {
+         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
+         // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
+         // textures are).
+-        for image in crate::pad_glyph::images().chain(crate::mark_sprite::image()) {
++        for image in crate::pad_glyph::images()
++            .chain(crate::mark_sprite::image())
++            .chain(crate::launcher_mark::image())
++        {
+             if !images.iter().any(|i| i.0 == image.0) {
+                 images.push(image);
+             }
+@@ -3787,6 +3790,8 @@ impl HudBatch {
+                 sprite,
+                 ..
+             } => {
++                // A launcher's mark sits on the text like a glyph, not a pixel above it as objects do.
++                let y = if sprite == crate::launcher_mark::SPRITE { y + 1.0 } else { y };
+                 let dynamic = &atlas.dynamic_sprites;
+                 if !dynamic.is_empty()
+                     && atlas_name.strip_prefix("minecraft:").unwrap_or(atlas_name) == "gui"
+diff --git a/crates/horizon-client-render/src/launcher_mark.rs b/crates/horizon-client-render/src/launcher_mark.rs
+new file mode 100644
+index 0000000000..4e3d5c6664
+--- /dev/null
++++ b/crates/horizon-client-render/src/launcher_mark.rs
+@@ -0,0 +1,121 @@
++//! A launcher's mark before the names of chosen players, in the tab list and
++//! on name tags. A launcher that starts Horizon may set:
++//!
++//! - `HORIZON_PLAYER_MARK_ICON`: a PNG (at most 64x64), drawn on the text grid;
++//! - `HORIZON_PLAYER_MARK_LIST`: a text file of player UUIDs, one per line,
++//!   that it may rewrite while the game runs (read again when it changes).
++//!
++//! Without both, or with an unusable icon, no name gets a mark.
++
++use std::collections::HashSet;
++use std::path::PathBuf;
++use std::sync::{OnceLock, RwLock};
++use std::time::{Duration, SystemTime};
++
++use crate::text::{InlineObject, Style, Text, WHITE};
++
++/// The mark's name in the HUD atlas.
++pub const SPRITE: &str = "horizon:gui/launcher_mark";
++const MAX_SIDE: u32 = 64;
++const MAX_PLAYERS: usize = 100_000;
++const MAX_LIST_BYTES: u64 = 8 << 20;
++const RELOAD: Duration = Duration::from_secs(2);
++
++fn path(name: &str) -> Option<PathBuf> {
++    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
++}
++
++/// The mark as the HUD atlas takes an image, when the launcher gave a usable one.
++pub fn image() -> Option<(String, u32, u32, Vec<u8>)> {
++    let bytes = std::fs::read(path("HORIZON_PLAYER_MARK_ICON")?).ok()?;
++    let (width, height, rgba) = crate::hud::decode_bytes(&bytes).ok()?;
++    (width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE)
++        .then(|| (SPRITE.to_owned(), width, height, rgba))
++}
++
++fn parse(list: &str) -> HashSet<u128> {
++    list.lines()
++        .filter_map(|line| crate::auth::parse_uuid(line.trim()))
++        .take(MAX_PLAYERS)
++        .collect()
++}
++
++fn read(list: &PathBuf) -> Option<(SystemTime, HashSet<u128>)> {
++    let meta = std::fs::metadata(list).ok()?;
++    if meta.len() > MAX_LIST_BYTES {
++        return None;
++    }
++    let changed = meta.modified().ok()?;
++    Some((changed, parse(&std::fs::read_to_string(list).ok()?)))
++}
++
++/// The marked players, kept current by a thread that rereads the list.
++fn marked_players() -> Option<&'static RwLock<HashSet<u128>>> {
++    static PLAYERS: OnceLock<Option<RwLock<HashSet<u128>>>> = OnceLock::new();
++    static WATCHER: OnceLock<()> = OnceLock::new();
++    let players = PLAYERS
++        .get_or_init(|| {
++            let list = path("HORIZON_PLAYER_MARK_LIST")?;
++            image()?;
++            let first = read(&list).map(|(_, set)| set).unwrap_or_default();
++            Some(RwLock::new(first))
++        })
++        .as_ref()?;
++    WATCHER.get_or_init(|| {
++        let Some(list) = path("HORIZON_PLAYER_MARK_LIST") else { return };
++        let mut seen = read(&list).map(|(at, _)| at);
++        let _ = std::thread::Builder::new()
++            .name("launcher-mark".into())
++            .spawn(move || loop {
++                std::thread::sleep(RELOAD);
++                let Some((at, set)) = read(&list) else { continue };
++                if seen != Some(at) {
++                    seen = Some(at);
++                    if let Ok(mut players) = players.write() {
++                        *players = set;
++                    }
++                }
++            });
++    });
++    Some(players)
++}
++
++/// Whether the launcher marks this player.
++pub fn marked(uuid: u128) -> bool {
++    marked_players().is_some_and(|players| players.read().is_ok_and(|p| p.contains(&uuid)))
++}
++
++/// `name` with the mark and a space before it, for a marked player.
++pub fn decorate(uuid: u128, name: Text) -> Text {
++    if !marked(uuid) {
++        return name;
++    }
++    let mark = Style {
++        color: Some(WHITE),
++        shadow_color: Some(0),
++        inline_object: Some(InlineObject::Atlas {
++            atlas: "minecraft:gui".into(),
++            sprite: SPRITE.into(),
++            fallback: String::new(),
++        }),
++        ..Style::default()
++    };
++    // An empty root, so the name keeps its own style rather than the mark's.
++    Text::empty()
++        .append(Text::styled("\u{fffc}", mark))
++        .append(Text::literal(" "))
++        .append(name)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_uuids_with_or_without_dashes_and_skips_the_rest() {
++        let set = parse("61345dca-6e5e-47e9-ae13-67f07fe95dd7\r\n0123456789abcdef0123456789abcdef\nnot a uuid\n\n");
++        assert_eq!(set.len(), 2);
++        assert!(set.contains(&0x61345dca6e5e47e9ae1367f07fe95dd7));
++        assert!(set.contains(&0x0123456789abcdef0123456789abcdef));
++    }
++}
+diff --git a/crates/horizon-client-render/src/lib.rs b/crates/horizon-client-render/src/lib.rs
+index 6d9650b3fc..2fbb73ebaa 100644
+--- a/crates/horizon-client-render/src/lib.rs
++++ b/crates/horizon-client-render/src/lib.rs
+@@ -80,6 +80,7 @@ pub mod level_loading;
+ pub mod light;
+ pub mod lod;
+ pub mod logging;
++pub mod launcher_mark;
+ pub mod mark_sprite;
+ pub mod menu_blur;
+ pub mod menu_style;
+diff --git a/crates/horizon-client-render/src/tab_list.rs b/crates/horizon-client-render/src/tab_list.rs
+index a535e30ab3..e69c6ccbc7 100644
+--- a/crates/horizon-client-render/src/tab_list.rs
++++ b/crates/horizon-client-render/src/tab_list.rs
+@@ -401,7 +401,7 @@ struct LayoutCache {
+     language: Option<std::sync::Arc<crate::lang::Language>>,
+     dimensions: (i32, bool, u32, u64),
+     latency: (i32, bool),
+-    flags: Vec<bool>,
++    flags: Vec<(bool, bool)>,
+     draws: Vec<GuiDraw>,
+     insertions: Vec<(usize, Insertion)>,
+ }
+@@ -473,7 +473,11 @@ impl TabList {
+         );
+         let language = crate::lang::current();
+         let dimensions = (i.screen_width, i.online_mode, i.background, font.epoch());
+-        let flags: Vec<_> = i.players.iter().map(|p| (i.upside_down)(p.uuid)).collect();
++        let flags: Vec<_> = i
++            .players
++            .iter()
++            .map(|p| ((i.upside_down)(p.uuid), crate::launcher_mark::marked(p.uuid)))
++            .collect();
+         let valid = self.cache.as_ref().is_some_and(|c| {
+             c.players == i.players
+                 && c.board == *i.board
+@@ -560,7 +564,7 @@ impl TabList {
+         let mut max_score = 0;
+         let mut entries = Vec::with_capacity(players.len());
+         for p in &players {
+-            let name = name_for_display(p, i.board).resolve_legacy();
++            let name = crate::launcher_mark::decorate(p.uuid, name_for_display(p, i.board).resolve_legacy());
+             max_name = max_name.max(width(&name));
+             let mut entry = Entry {
+                 name,
+diff --git a/crates/horizon-client/src/game/interface/names.rs b/crates/horizon-client/src/game/interface/names.rs
+index 8b5410be3b..134ef6b57c 100644
+--- a/crates/horizon-client/src/game/interface/names.rs
++++ b/crates/horizon-client/src/game/interface/names.rs
+@@ -431,6 +431,10 @@ impl Game<'_> {
+                 let shown = text
+                     .map(|text| Text::untrusted(text).resolve_legacy())
+                     .unwrap_or(shown);
++                let shown = match self.remote_player_uuid(m.id).filter(|_| player) {
++                    Some(uuid) => horizon_client_render::launcher_mark::decorate(uuid, shown),
++                    None => shown,
++                };
+                 let mut lines = Vec::new();
+                 // EntityRenderer.extractNameTags: the score shows within the
+                 // per-entity below-name distance (10 by default), under the name.
+-- 
+2.54.0.windows.1
+
