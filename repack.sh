@@ -45,8 +45,13 @@ echo "Horizon's signature for $upstream: OK"
 for folder in "$clients"/client-*; do
   asset="${folder##*/client-}"
   client="$(ls "$folder"/horizon-client*)"
-  curl -fsSL -o "$asset" "$base/$asset"
   expected="$(awk -v a="$asset" '$2 == a || $2 == "*"a {print $1}' SHA256SUMS)"
+  # Horizon publishes without an optional platform whose build failed; so do we.
+  if [[ -z "$expected" && "$asset" =~ ^horizon-(windows-arm64|macos-x64)\.zip$ ]]; then
+    echo "::warning::this nightly has no $asset"
+    continue
+  fi
+  curl -fsSL -o "$asset" "$base/$asset"
   [[ -n "$expected" && "$(sha256sum "$asset" | cut -d' ' -f1)" == "$expected" ]] \
     || { echo "$asset does not match Horizon's SHA256SUMS" >&2; exit 1; }
 
