@@ -21,6 +21,28 @@ Nothing, unless the launcher that starts Horizon sets these environment variable
 Neko Launcher sets all of them. The server hash is the one the game already sends to
 Mojang's session service when it joins an online-mode server.
 
+The patch also adds one option, listed by `horizon-client --launch-api`. With `--mods-stdin`
+the game reads content and wasm mods from standard input, before the session JSON, and keeps
+them in memory:
+
+```text
+"HZNMODS1\n"                    9 bytes
+u32                             the number of mods, 0 to 64 (integers are big endian)
+for each mod:
+  u16, then the path in UTF-8   horizon-mods/<name>.hmod, each name (1 to 200 characters) once
+  32 bytes                      the SHA-256 of the package
+  u64, then the package         1 byte to 128 MiB; all packages together at most 512 MiB
+```
+
+While such a mod is loaded the game writes no module, sprite, image or recipe cache and
+refuses F3+S and `render-capture`. Only the merged block, item and world generation tables
+(`.horizon-cache/mod-content`) are on disk; the game removes them as it exits (a crash leaves
+them). A frame that breaks a rule and a native mod end the start with exit code 2.
+
+There is no copy on disk, but the mods are in the game's memory: whoever can read that memory
+can read them. On Windows a launcher can restrict access to the process against that. The game
+still joins servers then; agent control and Play with Friends do not work.
+
 ## Build it yourself
 
 Linux and macOS, or Git Bash on Windows:
@@ -56,13 +78,21 @@ they are the source of the builds already released.
 [`build.yml`](.github/workflows/build.yml) checks for a new Horizon nightly every three
 hours. It builds the patched game client on Windows, Linux and macOS, takes Horizon's own
 nightly archives (after checking Horizon's signature) and replaces only `horizon-client`
-in them. The result is a release here named `nightly-<date>-<commit>-neko<revision>`,
-where the revision is [`PATCH_REVISION`](PATCH_REVISION). Neko Launcher installs these
-builds from its own CDN, signed with its own key.
+in them. `CLIENT_SHA256` lists the SHA-256 of the client inside each archive, one line per
+archive (`<sha256>  <archive>`), and `SHA256SUMS` covers the archives and that file, so a
+launcher can check an installed client.
+
+The result is a release here named `nightly-<date>-<commit>-neko<revision>`, where the
+revision is [`PATCH_REVISION`](PATCH_REVISION). Neko Launcher installs these builds from its
+own CDN, signed with its own key.
 
 There is one revision for all sets. Raise it only to build the current nightly again,
 because the patches it was released with changed. A new set, or a set rebased for a nightly
 that has no release yet, needs no new revision.
+
+Horizon keeps its last nightlies as releases named after their dates. To build one of those,
+for example to give a Minecraft line that has moved on a new revision, run the workflow by
+hand with `nightly` set to that release (`nightly-2026-12-20`).
 
 Before anything is built, the workflow checks that a patch set applies to the nightly. If
 none does, it opens an issue named after that nightly and builds nothing.

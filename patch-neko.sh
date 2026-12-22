@@ -7,6 +7,9 @@
 #   ./patch-neko.sh --build              ... and build horizon-client
 #   ./patch-neko.sh --ref <commit> --dir <path> --target <rust triple> --build
 #
+# HORIZON_RELEASE names another Horizon release than the newest nightly, such as
+# nightly-2026-12-20.
+#
 # Exit code 3: no patch set applies to that Horizon commit.
 set -euo pipefail
 
@@ -21,7 +24,7 @@ while [[ $# -gt 0 ]]; do
     --dir) dir="$2"; shift 2 ;;
     --target) target="$2"; shift 2 ;;
     --build) build=1; shift ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -29,7 +32,7 @@ done
 # The newest nightly: its release names the date and the commit it was built from.
 # A token (as in GitHub Actions) avoids the shared rate limit for anonymous calls.
 token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-nightly_json="$(curl -fsSL ${token:+-H "Authorization: Bearer $token"} https://api.github.com/repos/horizon-rust/horizon/releases/tags/nightly)"
+nightly_json="$(curl -fsSL ${token:+-H "Authorization: Bearer $token"} "https://api.github.com/repos/horizon-rust/horizon/releases/tags/${HORIZON_RELEASE:-nightly}")"
 field() { printf '%s' "$nightly_json" | sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
 if [[ -z "$ref" ]]; then
   ref="$(field target_commitish)"

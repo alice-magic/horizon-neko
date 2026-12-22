@@ -13,6 +13,9 @@ on:
         description: Build even when this nightly already has a release
         type: boolean
         default: false
+      nightly:
+        description: The Horizon release to build, such as nightly-2026-12-20 for an older one
+        default: nightly
 
 permissions:
   contents: write
@@ -20,6 +23,10 @@ permissions:
 concurrency:
   group: build
   cancel-in-progress: false
+
+env:
+  # Read by the scripts too. Horizon keeps its last nightlies under their dates.
+  HORIZON_RELEASE: ${{ inputs.nightly || 'nightly' }}
 
 jobs:
   resolve:
@@ -41,7 +48,8 @@ jobs:
           FORCE: ${{ inputs.force && 'yes' || '' }}
         run: |
           set -euo pipefail
-          release="$(gh api repos/horizon-rust/horizon/releases/tags/nightly)"
+          [[ "$HORIZON_RELEASE" =~ ^nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$ ]] || { echo "unexpected release: $HORIZON_RELEASE"; exit 1; }
+          release="$(gh api "repos/horizon-rust/horizon/releases/tags/$HORIZON_RELEASE")"
           sha="$(jq -r .target_commitish <<<"$release")"
           name="$(jq -r .name <<<"$release")"
           date="$(sed -n 's/^Nightly \([0-9-]\{10\}\) .*/\1/p' <<<"$name")"

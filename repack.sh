@@ -4,7 +4,8 @@
 # Download Horizon's nightly archives for <upstream tag> (nightly-<date>-<commit>),
 # check them against Horizon's signed SHA256SUMS, and write each one to <out dir>
 # with horizon-client replaced by the patched build found in
-# <clients dir>/client-<archive>/. Also writes <out dir>/SHA256SUMS.
+# <clients dir>/client-<archive>/. Also writes <out dir>/CLIENT_SHA256, the hash of
+# the client inside each archive, and <out dir>/SHA256SUMS of all of them.
 set -euo pipefail
 
 upstream="$1"
@@ -18,7 +19,7 @@ cd "$work"
 # Horizon's release keys (crates/horizon-release-sign/release-keys.txt).
 keys=(MU4oiIQcCxkZvbwSjjXs7SySCuM6ywRQ3nGaJYZG0gw= m++JJAsVOqwwVfOArWR4yvwctB7mxJbeapvFs2ZcUfw=)
 
-base="https://github.com/horizon-rust/horizon/releases/download/nightly"
+base="https://github.com/horizon-rust/horizon/releases/download/${HORIZON_RELEASE:-nightly}"
 curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
 curl -fsSL -o SHA256SUMS.v2.sig "$base/SHA256SUMS.v2.sig"
 
@@ -40,6 +41,7 @@ done
 echo "Horizon's signature for $upstream: OK"
 
 : > "$out/SHA256SUMS"
+: > "$out/CLIENT_SHA256"
 for folder in "$clients"/client-*; do
   asset="${folder##*/client-}"
   client="$(ls "$folder"/horizon-client*)"
@@ -64,6 +66,8 @@ for folder in "$clients"/client-*; do
     *.tar.gz) tar -czf "$out/$asset" -C unpacked "$top" ;;
   esac
   (cd "$out" && sha256sum "$asset" >> SHA256SUMS)
+  echo "$(sha256sum < "$client" | cut -d' ' -f1)  $asset" >> "$out/CLIENT_SHA256"
   echo "$asset: patched"
 done
+(cd "$out" && sha256sum CLIENT_SHA256 >> SHA256SUMS)
 cat "$out/SHA256SUMS"

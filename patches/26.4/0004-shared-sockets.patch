@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:30:00 +0700
+Subject: [PATCH] feat: join servers from a process others may not open
+
+On Windows std's TcpStream::try_clone opens the game's own process by its id. A
+launcher that restricts access to the process, to keep others from reading its
+memory, makes that fail, and with it every connection to a server ("An invalid
+argument was supplied", os error 10022). A connection's halves now share the
+socket instead.
+---
+diff --git a/crates/horizon-client/src/lan/io_pool.rs b/crates/horizon-client/src/lan/io_pool.rs
+index c9ab4da04e..d6fb447193 100644
+--- a/crates/horizon-client/src/lan/io_pool.rs
++++ b/crates/horizon-client/src/lan/io_pool.rs
+@@ -678,7 +678,8 @@ impl Conn {
+     ) -> Result<Self, ()> {
+         let io = match a.socket {
+             Socket::Tcp(stream) => {
+-                let registered = stream.set_nonblocking(true).and_then(|()| {
++                let registered = stream.and_then(|stream| {
++                    stream.set_nonblocking(true)?;
+                     let mut stream = mio::net::TcpStream::from_std(stream);
+                     let interest = Interest::READABLE | Interest::WRITABLE;
+                     registry.register(&mut stream, Token(i), interest)?;
+diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs
+index 245c8911f2..6a45f09cfe 100644
+--- a/crates/horizon-protocol/src/connection.rs
++++ b/crates/horizon-protocol/src/connection.rs
+@@ -22,7 +22,9 @@ pub use memory::Pipe;
+ 
+ /// What a connection runs over.
+ enum Stream {
+-    Tcp(TcpStream),
++    /// Shared, not cloned: on Windows `TcpStream::try_clone` opens this process by its id, which
++    /// fails when a launcher has restricted access to the process.
++    Tcp(Arc<TcpStream>),
+     Memory(Pipe),
+     /// Given up by [`Connection::detach`]: reads and writes fail.
+     Detached,
+@@ -33,7 +35,7 @@ fn detached() -> std::io::Error {
+ impl Stream {
+     fn try_clone(&self) -> std::io::Result<Self> {
+         Ok(match self {
+-            Self::Tcp(s) => Self::Tcp(s.try_clone()?),
++            Self::Tcp(s) => Self::Tcp(s.clone()),
+             Self::Memory(p) => Self::Memory(p.try_clone()),
+             Self::Detached => Self::Detached,
+         })
+@@ -80,7 +82,7 @@ impl Stream {
+ impl Read for Stream {
+     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+         match self {
+-            Self::Tcp(s) => s.read(out),
++            Self::Tcp(s) => (&**s).read(out),
+             Self::Memory(p) => p.read(out),
+             Self::Detached => Err(detached()),
+         }
+@@ -89,14 +91,14 @@ impl Read for Stream {
+ impl Write for Stream {
+     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+         match self {
+-            Self::Tcp(s) => s.write(data),
++            Self::Tcp(s) => (&**s).write(data),
+             Self::Memory(p) => p.write(data),
+             Self::Detached => Err(detached()),
+         }
+     }
+     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> std::io::Result<usize> {
+         match self {
+-            Self::Tcp(s) => s.write_vectored(bufs),
++            Self::Tcp(s) => (&**s).write_vectored(bufs),
+             Self::Memory(p) => {
+                 let mut total = 0;
+                 for buf in bufs {
+@@ -110,7 +112,7 @@ impl Write for Stream {
+     }
+     fn flush(&mut self) -> std::io::Result<()> {
+         match self {
+-            Self::Tcp(s) => s.flush(),
++            Self::Tcp(s) => (&**s).flush(),
+             Self::Memory(p) => p.flush(),
+             Self::Detached => Err(detached()),
+         }
+@@ -119,7 +121,8 @@ impl Write for Stream {
+ 
+ /// A connection's stream, given up by [`Connection::detach`].
+ pub enum Socket {
+-    Tcp(TcpStream),
++    /// An error when a [`Closer`] shares the socket and it could not be cloned.
++    Tcp(std::io::Result<TcpStream>),
+     Memory(Pipe),
+ }
+ 
+@@ -347,7 +350,7 @@ impl Connection {
+     }
+     pub fn from_stream(stream: TcpStream) -> Result<Self> {
+         configure_stream(&stream)?;
+-        Self::over(Stream::Tcp(stream))
++        Self::over(Stream::Tcp(Arc::new(stream)))
+     }
+     /// A connection over one end of an in-memory [`Pipe`].
+     pub fn local(pipe: Pipe) -> Self {
+@@ -476,7 +479,7 @@ impl Connection {
+     pub fn detach(mut self) -> (Socket, ConnReader, ConnWriter) {
+         self.writer.stream = Stream::Detached;
+         let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
+-            Stream::Tcp(s) => Socket::Tcp(s),
++            Stream::Tcp(s) => Socket::Tcp(Arc::try_unwrap(s).or_else(|s| s.try_clone())),
+             Stream::Memory(p) => Socket::Memory(p),
+             Stream::Detached => unreachable!("a connection is detached once, by value"),
+         };
