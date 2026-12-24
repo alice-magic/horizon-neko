@@ -8,34 +8,6 @@ frame before the session JSON, are always on, and win over files with the same i
 or namespace. While one is loaded the game writes no cache, texture dump or render
 capture that would hold its files, and it removes the merged tables as it exits.
 ---
- crates/horizon-assets/src/zip.rs                   |    9 +
- crates/horizon-client-render/src/gfx/capture.rs    |    3 
- crates/horizon-client-render/src/hud.rs            |    5 
- crates/horizon-client-render/src/sprite_cache.rs   |    6 
- crates/horizon-client/src/entry.rs                 |   28 ++
- crates/horizon-client/src/game.rs                  |    9 -
- .../src/game/interface/startup_menu.rs             |    6 
- .../src/game/modding/pack_finders/mod.rs           |    2 
- .../horizon-client/src/game/runtime/launch_api.rs  |    5 
- .../src/game/runtime/launch_options.rs             |    2 
- crates/horizon-client/src/mod_content.rs           |   14 +
- .../src/mod_content/load_conditions.rs             |    6 
- .../src/mod_content/root_lifetime.rs               |   19 +
- crates/horizon-mod-package/src/content.rs          |   17 +
- crates/horizon-mod-package/src/lib.rs              |    1 
- crates/horizon-mod-package/src/manifest.rs         |   16 +
- crates/horizon-mod-package/src/mod_list.rs         |    5 
- .../horizon-mod-package/src/selection/context.rs   |    1 
- crates/horizon-mod-wasm/src/lib.rs                 |    8 -
- docs/api/launch-reference.md                       |    5 
- docs/api/launch.md                                 |   23 ++
- crates/horizon-client-render/tests/memory_mods.rs  |   33 ++
- crates/horizon-mod-package/src/memory.rs           |  266 ++++++++++++++++++++
- crates/horizon-mod-wasm/tests/memory_mods.rs       |   63 +++++
- 24 files changed, 530 insertions(+), 22 deletions(-)
- create mode 100644 crates/horizon-client-render/tests/memory_mods.rs
- create mode 100644 crates/horizon-mod-package/src/memory.rs
- create mode 100644 crates/horizon-mod-wasm/tests/memory_mods.rs
 
 diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
 index ebe3579667..fb38ad6f29 100644
@@ -58,10 +30,10 @@ index ebe3579667..fb38ad6f29 100644
          let len = (reader.tail_at + reader.tail.len() as u64) as usize;
          let archive = ZipArchive::new(reader).map_err(invalid)?;
 diff --git a/crates/horizon-client-render/src/gfx/capture.rs b/crates/horizon-client-render/src/gfx/capture.rs
-index 096e489ec2..8a131c192a 100644
+index 9c426653c5..c56cd898da 100644
 --- a/crates/horizon-client-render/src/gfx/capture.rs
 +++ b/crates/horizon-client-render/src/gfx/capture.rs
-@@ -363,6 +363,9 @@ impl Renderer {
+@@ -365,6 +365,9 @@ impl Renderer {
          request: &Request,
          frame: &Frame,
      ) -> Result<serde_json::Value> {
@@ -71,22 +43,6 @@ index 096e489ec2..8a131c192a 100644
          let copies = self
              .capture_copies
              .as_ref()
-diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index 3eec97fa01..282e70b213 100644
---- a/crates/horizon-client-render/src/hud.rs
-+++ b/crates/horizon-client-render/src/hud.rs
-@@ -1087,6 +1087,11 @@ impl HudAtlas {
-     /// `TextureAtlas.dumpContents` for this atlas: `dir` is `screenshots/debug`,
-     /// the folder `TextureUtil.getDebugTexturePath` names.
-     pub fn dump_contents(&self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-+        if horizon_mod_package::memory::loaded() {
-+            return Err(std::io::Error::other(
-+                "refused: a mod from standard input is loaded",
-+            ));
-+        }
-         // `pixels()`: the copy `pack_pixels` compressed once the GPU had the
-         // atlas, decompressed; vanilla reads the texture back from the GPU.
-         let pixels = self.pixels();
 diff --git a/crates/horizon-client-render/src/sprite_cache.rs b/crates/horizon-client-render/src/sprite_cache.rs
 index 3cbaafbf6f..8fedd24bfe 100644
 --- a/crates/horizon-client-render/src/sprite_cache.rs
@@ -105,8 +61,47 @@ index 3cbaafbf6f..8fedd24bfe 100644
          let fingerprint = root
              .block_source()
              .fingerprint_under("assets", &["textures"])?;
+diff --git a/crates/horizon-client-render/tests/memory_mods.rs b/crates/horizon-client-render/tests/memory_mods.rs
+new file mode 100644
+index 0000000000..5fe69335ed
+--- /dev/null
++++ b/crates/horizon-client-render/tests/memory_mods.rs
+@@ -0,0 +1,33 @@
++//! While a mod from standard input is loaded the sprites leave no cache file. In a process of its
++//! own: the mods are read once.
++use horizon_assets::resource_source::{ResourceRoot, ResourceSource};
++use horizon_client_render::sprites::Sprites;
++use sha2::{Digest, Sha256};
++
++#[test]
++fn sprites_make_no_cache_with_a_mod_from_standard_input() {
++    let dir = tempfile::tempdir().unwrap();
++    let textures = dir.path().join("assets/minecraft/textures/block");
++    std::fs::create_dir_all(&textures).unwrap();
++    std::fs::write(textures.join("x.png"), b"x").unwrap();
++    let cache = dir.path().join("cache");
++    let root = ResourceRoot::new(
++        dir.path().to_owned(),
++        cache.clone(),
++        ResourceSource::directory(dir.path().to_owned()),
++    );
++    Sprites::with_disk_cache(&root);
++    assert!(cache.is_dir());
++    std::fs::remove_dir(&cache).unwrap();
++
++    let manifest = "id='a'\nname='A'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n";
++    let package = horizon_mod_package::Package::write_files(manifest, &[]).unwrap();
++    let mut frame = b"HZNMODS1\n\0\0\0\x01\0\x13horizon-mods/a.hmod".to_vec();
++    frame.extend(Sha256::digest(&package));
++    frame.extend((package.len() as u64).to_be_bytes());
++    frame.extend(&package);
++    horizon_mod_package::memory::load(&frame[..]).unwrap();
++
++    Sprites::with_disk_cache(&root);
++    assert!(!cache.exists());
++}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 65c3ddde97..f66f6bf92d 100644
+index ddcede98d3..94c0789141 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -28,7 +28,8 @@ pub fn prepare() -> Startup {
@@ -147,8 +142,8 @@ index 65c3ddde97..f66f6bf92d 100644
  /// Refuse startup if any merged copy could not be installed, before loading any mod.
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
-@@ -245,7 +267,9 @@ pub fn start<G>(
-     horizon_items::items::install_declared_fluids(mod_api::__private::declared_fluid_ids);
+@@ -247,7 +269,9 @@ pub fn start<G>(
+     horizon_world::tag_layers::install_declared_fluids(mod_api::__private::declared_fluid_ids);
      install_client_hooks();
      raise_open_file_limit();
 -    if let Err(error) = game::run_with(options, native, packages) {
@@ -159,10 +154,10 @@ index 65c3ddde97..f66f6bf92d 100644
          let missing_mods = game::dedicated::is_missing_mods_refusal(error.as_ref());
          let usage = error.is::<game::UsageError>() || missing_mods;
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 30edf9419c..be08c41407 100644
+index c9790ad90f..6fc22ecf14 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -12728,9 +12728,12 @@ pub(crate) fn run_with(
+@@ -12832,9 +12832,12 @@ pub(crate) fn run_with(
      // Snapshots of derived tables live in the game folder, never beside the
      // shared resources.
      let cache_dir = std::env::current_dir()?.join(".horizon-cache");
@@ -179,7 +174,7 @@ index 30edf9419c..be08c41407 100644
          return run_loading(options, early_settings, vanilla_root, None, started);
      }
 diff --git a/crates/horizon-client/src/game/interface/startup_menu.rs b/crates/horizon-client/src/game/interface/startup_menu.rs
-index 96e72154ec..61932cc49f 100644
+index 1f03de6df8..a37a375bf4 100644
 --- a/crates/horizon-client/src/game/interface/startup_menu.rs
 +++ b/crates/horizon-client/src/game/interface/startup_menu.rs
 @@ -1637,7 +1637,9 @@ pub(super) fn list_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
@@ -216,7 +211,7 @@ index d38b817015..17f7838e85 100644
              let validated = horizon_mod_package::Package::read_stream(zip.reader())
                  .map_err(|_| PackFinderError::MissingPackage)?;
 diff --git a/crates/horizon-client/src/game/runtime/launch_api.rs b/crates/horizon-client/src/game/runtime/launch_api.rs
-index 37e7c3c168..3780dfc677 100644
+index d9adf43424..6ff4b716e5 100644
 --- a/crates/horizon-client/src/game/runtime/launch_api.rs
 +++ b/crates/horizon-client/src/game/runtime/launch_api.rs
 @@ -75,6 +75,11 @@ pub const OPTIONS: &[LaunchOption] = &[
@@ -245,19 +240,19 @@ index fa8c2d153e..d5eaa7a77c 100644
                          "Horizon: {arg} was removed: single player runs on its server thread."
                      ),
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
-index 31620406ad..f4b9cf58f5 100644
+index 3fbf452138..4a248bf01e 100644
 --- a/crates/horizon-client/src/mod_content.rs
 +++ b/crates/horizon-client/src/mod_content.rs
-@@ -3482,7 +3482,7 @@ fn link_file(
+@@ -3764,7 +3764,7 @@ fn link_file(
  mod root_lifetime;
  use root_lifetime::prune_roots;
  
 -pub use root_lifetime::{RootHold, retain_root};
 +pub use root_lifetime::{RootHold, remove_memory_roots, retain_root};
  mod load_conditions;
+ mod old_names;
  use load_conditions::{TagLayers, TagMerge, merge_tag, tag_list};
- pub use load_conditions::{build_with_conditions, resource_root_with_conditions};
-@@ -3740,6 +3740,14 @@ struct ModLayers<'a> {
+@@ -4023,6 +4023,14 @@ struct ModLayers<'a> {
      layers: Vec<ModLayer<'a>>,
  }
  
@@ -272,7 +267,7 @@ index 31620406ad..f4b9cf58f5 100644
  /// Open every input before writing any decoded output.
  fn load_layers<'a>(jar_store: &Path, mods: &'a [ContentMod]) -> Result<Vec<ModLayers<'a>>> {
      let requirements =
-@@ -3767,7 +3775,7 @@ fn load_layers<'a>(jar_store: &Path, mods: &'a [ContentMod]) -> Result<Vec<ModLa
+@@ -4050,7 +4058,7 @@ fn load_layers<'a>(jar_store: &Path, mods: &'a [ContentMod]) -> Result<Vec<ModLa
                      // Exactly the entries the package's checks read.
                      crate::packs::Source::Opened(
                          horizon_assets::resource_source::ResourceSource::opened_archive(
@@ -281,7 +276,7 @@ index 31620406ad..f4b9cf58f5 100644
                          ),
                      )
                  },
-@@ -4067,6 +4075,8 @@ fn stamp(
+@@ -4364,6 +4372,8 @@ fn stamp(
              for file in &m.content.files {
                  parts.push(meta(&source.join(file))?);
              }
@@ -291,10 +286,10 @@ index 31620406ad..f4b9cf58f5 100644
              parts.push(meta(source)?);
          }
 diff --git a/crates/horizon-client/src/mod_content/load_conditions.rs b/crates/horizon-client/src/mod_content/load_conditions.rs
-index a3dc75323f..28f65f39d7 100644
+index 9023467a95..b9ef258b37 100644
 --- a/crates/horizon-client/src/mod_content/load_conditions.rs
 +++ b/crates/horizon-client/src/mod_content/load_conditions.rs
-@@ -619,6 +619,12 @@ pub fn resource_root_with_conditions(
+@@ -697,6 +697,12 @@ pub fn resource_root_with_conditions(
      // The lock file goes beside the root, so the folder must exist before the hold.
      fs::create_dir_all(&roots)?;
      let _preparing = retain_root(&out);
@@ -338,10 +333,10 @@ index 3d728a3a4f..23e39a4e91 100644
  /// The worker can delete the renamed directory without blocking new loads.
  /// `recent` counts the fresh unretained roots still allowed to stay.
 diff --git a/crates/horizon-mod-package/src/content.rs b/crates/horizon-mod-package/src/content.rs
-index f29efcf27f..2e92da9381 100644
+index 3875a30735..5d2c4e2519 100644
 --- a/crates/horizon-mod-package/src/content.rs
 +++ b/crates/horizon-mod-package/src/content.rs
-@@ -1464,11 +1464,17 @@ pub struct Content {
+@@ -1648,11 +1648,17 @@ pub struct Content {
      pub namespaces: Vec<String>,
  }
  
@@ -360,7 +355,7 @@ index f29efcf27f..2e92da9381 100644
  }
  impl FileReader<'_> {
      /// One content file's bytes.
-@@ -2776,9 +2782,12 @@ fn reader_of(source: &Source) -> Result<FileReader<'_>, String> {
+@@ -2973,9 +2979,12 @@ fn reader_of(source: &Source) -> Result<FileReader<'_>, String> {
  }
  
  #[cfg(not(target_arch = "wasm32"))]
@@ -389,10 +384,10 @@ index f99605d931..f91ffc3636 100644
  pub mod mod_list;
  #[cfg(not(target_arch = "wasm32"))]
 diff --git a/crates/horizon-mod-package/src/manifest.rs b/crates/horizon-mod-package/src/manifest.rs
-index f92ecb0602..1301876ed5 100644
+index 17a336ce23..020c8d598d 100644
 --- a/crates/horizon-mod-package/src/manifest.rs
 +++ b/crates/horizon-mod-package/src/manifest.rs
-@@ -897,8 +897,7 @@ impl Package {
+@@ -898,8 +898,7 @@ impl Package {
              return Err("archive I/O is unavailable on wasm32".into());
              #[cfg(not(target_arch = "wasm32"))]
              {
@@ -402,10 +397,19 @@ index f92ecb0602..1301876ed5 100644
                  zip.by_name(WASM)
                      .map_err(|_| WasmError::Missing.to_string())?
                      .take(MAX_WASM + 1)
-@@ -917,6 +916,10 @@ impl Package {
+@@ -926,7 +925,7 @@ impl Package {
+             return None;
+             #[cfg(not(target_arch = "wasm32"))]
+             {
+-                let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
++                let mut zip = crate::content::open_zip(path).ok()?;
+                 zip.by_name(USES_FILE)
+                     .ok()?
+                     .take(MAX_USES + 1)
+@@ -959,6 +958,10 @@ impl Package {
+     }
  
-     /// [`Self::read`] under `rules`.
-     pub fn read_with(path: &Path, rules: Rules) -> Result<Self, String> {
+     fn read_path(path: &Path, rules: Rules, unbuilt: bool) -> Result<Self, String> {
 +        #[cfg(not(target_arch = "wasm32"))]
 +        if crate::memory::get(path).is_some() {
 +            return Self::read_zip_with(&mut crate::content::open_zip(path)?, rules);
@@ -413,7 +417,7 @@ index f92ecb0602..1301876ed5 100644
          let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
          let mut icon = None;
          let mut has_cargo = false;
-@@ -1498,7 +1501,8 @@ fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
+@@ -1553,7 +1556,8 @@ pub fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
      check_file(name, mode, || std::fs::File::open(&path)).map_err(|e| e.to_string())
  }
  
@@ -423,7 +427,7 @@ index f92ecb0602..1301876ed5 100644
  pub fn find(dir: &Path) -> Vec<PathBuf> {
      let Ok(read) = std::fs::read_dir(dir) else {
          return Vec::new();
-@@ -1509,6 +1513,12 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
+@@ -1564,6 +1568,12 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
          .filter(|p| p.extension().is_some_and(|e| e == "hmod") || p.join(MANIFEST).is_file())
          .collect();
      found.sort();
@@ -436,166 +440,6 @@ index f92ecb0602..1301876ed5 100644
      found
  }
  
-diff --git a/crates/horizon-mod-package/src/mod_list.rs b/crates/horizon-mod-package/src/mod_list.rs
-index 8ccf41466b..bb64e969a1 100644
---- a/crates/horizon-mod-package/src/mod_list.rs
-+++ b/crates/horizon-mod-package/src/mod_list.rs
-@@ -498,12 +498,15 @@ impl ModList {
-     }
-     /// Whether a native/built-in code mod is currently off.
-     pub fn is_native_disabled(&self, id: &str) -> bool {
--        self.disabled.contains(id) || (self.default_off.contains(id) && !self.enabled.contains(id))
-+        !crate::memory::owns(id)
-+            && (self.disabled.contains(id)
-+                || (self.default_off.contains(id) && !self.enabled.contains(id)))
-     }
-     /// Effective disabled code-mod set, including built-ins with `default_enabled = false`
-     /// that have not been explicitly enabled yet.
-     pub fn effective_disabled(&self, native: &crate::runtime::Runtime) -> BTreeSet<String> {
-         let mut disabled = self.disabled.clone();
-+        disabled.retain(|id| !crate::memory::owns(id));
-         for package in native.packages() {
-             let m = &package.manifest;
-             if !m.default_enabled && !self.enabled.contains(&m.id) {
-diff --git a/crates/horizon-mod-package/src/selection/context.rs b/crates/horizon-mod-package/src/selection/context.rs
-index c308735219..dbbcfbd822 100644
---- a/crates/horizon-mod-package/src/selection/context.rs
-+++ b/crates/horizon-mod-package/src/selection/context.rs
-@@ -216,6 +216,7 @@ impl LaunchArguments {
-                 | "--fullscreen"
-                 | "--profile"
-                 | "--session-stdin"
-+                | "--mods-stdin"
-                 | "--creative"
-                 | "--test-terrain"
-                 | "--no-pause"
-diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
-index 339d8667f7..3bcbac5fc3 100644
---- a/crates/horizon-mod-wasm/src/lib.rs
-+++ b/crates/horizon-mod-wasm/src/lib.rs
-@@ -508,8 +508,10 @@ pub fn load_installed(
-     let game_dir = &launch.context.game_dir;
-     let dev = &launch.context.dev_mods;
-     let budget = compile_budget::CompileBudget::read(launch, player_dir);
--    let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
--    if let Ok(budget) = budget.as_ref() {
-+    // A mod from standard input leaves no compiled code on disk: every start compiles again.
-+    let mut cache = (!horizon_mod_package::memory::loaded())
-+        .then(|| module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR)));
-+    if let (Some(cache), Ok(budget)) = (&mut cache, budget.as_ref()) {
-         cache.budget = *budget;
-     }
-     let mod_list = horizon_mod_package::mod_list::ModList::load(game_dir);
-@@ -597,7 +599,7 @@ pub fn load_installed(
-             load_available_std(
-                 std.as_deref(),
-                 packages,
--                Some(&cache),
-+                cache.as_ref(),
-                 memory_cap_mib,
-                 launch.installation_side(),
-             )
-diff --git a/docs/api/launch-reference.md b/docs/api/launch-reference.md
-index 9067725e82..3885b7969c 100644
---- a/docs/api/launch-reference.md
-+++ b/docs/api/launch-reference.md
-@@ -19,6 +19,7 @@ Any other option is refused with exit code 2, so ask `--launch-api` before passi
- | `--fullscreen` | Opens the window fullscreen, whatever `options.txt` says; `options.txt` is not changed. |
- | `--session-file PATH` | The signed-in account, as the session JSON below. Read once, then deleted. |
- | `--session-stdin` | The same JSON on standard input, so it never touches the disk. |
-+| `--mods-stdin` | Content and wasm mods come on standard input, before the session: the game keeps them in memory and writes no cache of them. The frame: launch.md. |
- | `--quickPlaySingleplayer WORLD` | Opens this world of `saves/` at start, only if it exists (else the title screen). WORLD is one folder name: a path is refused. |
- | `--quickPlayMultiplayer HOST[:PORT]` | Joins this server at start. |
- | `--gpu-diag` | Prints GPU/backend/limit diagnostics as JSON and exits 0. |
-@@ -117,6 +118,10 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version;
-       "name": "--session-stdin",
-       "value": null
-     },
-+    {
-+      "name": "--mods-stdin",
-+      "value": null
-+    },
-     {
-       "name": "--quickPlaySingleplayer",
-       "value": "WORLD"
-diff --git a/docs/api/launch.md b/docs/api/launch.md
-index 16c48898b2..5f69bc4e01 100644
---- a/docs/api/launch.md
-+++ b/docs/api/launch.md
-@@ -49,11 +49,34 @@ The account the game joins online-mode servers with ([microsoft-account.md](../m
- - `name`, `uuid` (with or without dashes) and `access_token` are required; `user_type`, when present, is `msa`;
-   `xuid` is optional.
- - `--session-stdin`: write the JSON to the game's standard input and close it.
-+- `--mods-stdin`: standard input starts with mods, then comes the session ([below](#mods-on-standard-input)).
- - `--session-file PATH`: a file the game reads once and deletes at once. On Unix its mode must be 0600; a file
-   older than two minutes is refused (and deleted).
- - A session the game can't read is reported on stderr (`Horizon: not signed in: …`), and online-mode servers
-   will refuse the player.
- 
-+### Mods on standard input
-+
-+With `--mods-stdin` a launcher hands over content and wasm mods without writing them to the disk. Standard input then
-+starts with this frame, integers big endian, and the session JSON of `--session-stdin` follows it to the end:
-+
-+```text
-+"HZNMODS1\n"                    9 bytes
-+u32                             the number of mods, 0 to 64
-+for each mod:
-+  u16, then the path in UTF-8   horizon-mods/<name>.hmod, each name (1 to 200 characters) once
-+  32 bytes                      the SHA-256 of the package
-+  u64, then the package         1 byte to 128 MiB; all packages together at most 512 MiB
-+```
-+
-+- The mods are on whatever `horizon-mods.txt` says, and win over a file in the game folder with the same id or namespace.
-+- The game writes no compiled module, sprite, image or recipe cache while such a mod is loaded, so a start takes
-+  longer, and refuses the texture dump (F3+S) and `render-capture`. The merged block, item and world generation tables
-+  (`.horizon-cache/mod-content`) are still written; the game removes them as it exits.
-+- A frame that breaks a rule, a package the game can't read and a native mod end the start with exit code 2 and the
-+  reason on stderr. The option is refused with `--dedicated`, `convert` and `--warm-cache`.
-+- The mods are in the game's memory: this keeps them off the disk, not from someone who reads that memory.
-+
- ## Preparing
- 
- `horizon-prepare` turns the player's own Minecraft files into the resources `horizon-client --resources` reads. It
-diff --git a/crates/horizon-client-render/tests/memory_mods.rs b/crates/horizon-client-render/tests/memory_mods.rs
-new file mode 100644
-index 0000000000..5fe69335ed
---- /dev/null
-+++ b/crates/horizon-client-render/tests/memory_mods.rs
-@@ -0,0 +1,33 @@
-+//! While a mod from standard input is loaded the sprites leave no cache file. In a process of its
-+//! own: the mods are read once.
-+use horizon_assets::resource_source::{ResourceRoot, ResourceSource};
-+use horizon_client_render::sprites::Sprites;
-+use sha2::{Digest, Sha256};
-+
-+#[test]
-+fn sprites_make_no_cache_with_a_mod_from_standard_input() {
-+    let dir = tempfile::tempdir().unwrap();
-+    let textures = dir.path().join("assets/minecraft/textures/block");
-+    std::fs::create_dir_all(&textures).unwrap();
-+    std::fs::write(textures.join("x.png"), b"x").unwrap();
-+    let cache = dir.path().join("cache");
-+    let root = ResourceRoot::new(
-+        dir.path().to_owned(),
-+        cache.clone(),
-+        ResourceSource::directory(dir.path().to_owned()),
-+    );
-+    Sprites::with_disk_cache(&root);
-+    assert!(cache.is_dir());
-+    std::fs::remove_dir(&cache).unwrap();
-+
-+    let manifest = "id='a'\nname='A'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n";
-+    let package = horizon_mod_package::Package::write_files(manifest, &[]).unwrap();
-+    let mut frame = b"HZNMODS1\n\0\0\0\x01\0\x13horizon-mods/a.hmod".to_vec();
-+    frame.extend(Sha256::digest(&package));
-+    frame.extend((package.len() as u64).to_be_bytes());
-+    frame.extend(&package);
-+    horizon_mod_package::memory::load(&frame[..]).unwrap();
-+
-+    Sprites::with_disk_cache(&root);
-+    assert!(!cache.exists());
-+}
 diff --git a/crates/horizon-mod-package/src/memory.rs b/crates/horizon-mod-package/src/memory.rs
 new file mode 100644
 index 0000000000..f964bd0cc0
@@ -868,6 +712,65 @@ index 0000000000..f964bd0cc0
 +        }
 +    }
 +}
+diff --git a/crates/horizon-mod-package/src/mod_list.rs b/crates/horizon-mod-package/src/mod_list.rs
+index 8ccf41466b..bb64e969a1 100644
+--- a/crates/horizon-mod-package/src/mod_list.rs
++++ b/crates/horizon-mod-package/src/mod_list.rs
+@@ -498,12 +498,15 @@ impl ModList {
+     }
+     /// Whether a native/built-in code mod is currently off.
+     pub fn is_native_disabled(&self, id: &str) -> bool {
+-        self.disabled.contains(id) || (self.default_off.contains(id) && !self.enabled.contains(id))
++        !crate::memory::owns(id)
++            && (self.disabled.contains(id)
++                || (self.default_off.contains(id) && !self.enabled.contains(id)))
+     }
+     /// Effective disabled code-mod set, including built-ins with `default_enabled = false`
+     /// that have not been explicitly enabled yet.
+     pub fn effective_disabled(&self, native: &crate::runtime::Runtime) -> BTreeSet<String> {
+         let mut disabled = self.disabled.clone();
++        disabled.retain(|id| !crate::memory::owns(id));
+         for package in native.packages() {
+             let m = &package.manifest;
+             if !m.default_enabled && !self.enabled.contains(&m.id) {
+diff --git a/crates/horizon-mod-package/src/selection/context.rs b/crates/horizon-mod-package/src/selection/context.rs
+index c308735219..dbbcfbd822 100644
+--- a/crates/horizon-mod-package/src/selection/context.rs
++++ b/crates/horizon-mod-package/src/selection/context.rs
+@@ -216,6 +216,7 @@ impl LaunchArguments {
+                 | "--fullscreen"
+                 | "--profile"
+                 | "--session-stdin"
++                | "--mods-stdin"
+                 | "--creative"
+                 | "--test-terrain"
+                 | "--no-pause"
+diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+index 42457783e7..6c1597413c 100644
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -512,8 +512,10 @@ pub fn load_installed(
+     let game_dir = &launch.context.game_dir;
+     let dev = &launch.context.dev_mods;
+     let budget = compile_budget::CompileBudget::read(launch, player_dir);
+-    let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
+-    if let Ok(budget) = budget.as_ref() {
++    // A mod from standard input leaves no compiled code on disk: every start compiles again.
++    let mut cache = (!horizon_mod_package::memory::loaded())
++        .then(|| module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR)));
++    if let (Some(cache), Ok(budget)) = (&mut cache, budget.as_ref()) {
+         cache.budget = *budget;
+     }
+     let mod_list = horizon_mod_package::mod_list::ModList::load(game_dir);
+@@ -608,7 +610,7 @@ pub fn load_installed(
+                 std.as_deref(),
+                 packages,
+                 &uses,
+-                Some(&cache),
++                cache.as_ref(),
+                 memory_cap_mib,
+                 launch.installation_side(),
+             )
 diff --git a/crates/horizon-mod-wasm/tests/memory_mods.rs b/crates/horizon-mod-wasm/tests/memory_mods.rs
 new file mode 100644
 index 0000000000..01ad3b0d59
@@ -937,6 +840,84 @@ index 0000000000..01ad3b0d59
 +        horizon_mod_wasm::Refusal::NoStd
 +    ));
 +}
+diff --git a/docs/api/launch-reference.md b/docs/api/launch-reference.md
+index 2ca541b656..0a13f1b339 100644
+--- a/docs/api/launch-reference.md
++++ b/docs/api/launch-reference.md
+@@ -19,6 +19,7 @@ Any other option is refused with exit code 2, so ask `--launch-api` before passi
+ | `--fullscreen` | Opens the window fullscreen, whatever `options.txt` says; `options.txt` is not changed. |
+ | `--session-file PATH` | The signed-in account, as the session JSON below. Read once, then deleted. |
+ | `--session-stdin` | The same JSON on standard input, so it never touches the disk. |
++| `--mods-stdin` | Content and wasm mods come on standard input, before the session: the game keeps them in memory and writes no cache of them. The frame: launch.md. |
+ | `--quickPlaySingleplayer WORLD` | Opens this world of `saves/` at start, only if it exists (else the title screen). WORLD is one folder name: a path is refused. |
+ | `--quickPlayMultiplayer HOST[:PORT]` | Joins this server at start. |
+ | `--gpu-diag` | Prints GPU/backend/limit diagnostics as JSON and exits 0. |
+@@ -117,6 +118,10 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version;
+       "name": "--session-stdin",
+       "value": null
+     },
++    {
++      "name": "--mods-stdin",
++      "value": null
++    },
+     {
+       "name": "--quickPlaySingleplayer",
+       "value": "WORLD"
+diff --git a/docs/api/launch.md b/docs/api/launch.md
+index 16c48898b2..5f69bc4e01 100644
+--- a/docs/api/launch.md
++++ b/docs/api/launch.md
+@@ -49,11 +49,34 @@ The account the game joins online-mode servers with ([microsoft-account.md](../m
+ - `name`, `uuid` (with or without dashes) and `access_token` are required; `user_type`, when present, is `msa`;
+   `xuid` is optional.
+ - `--session-stdin`: write the JSON to the game's standard input and close it.
++- `--mods-stdin`: standard input starts with mods, then comes the session ([below](#mods-on-standard-input)).
+ - `--session-file PATH`: a file the game reads once and deletes at once. On Unix its mode must be 0600; a file
+   older than two minutes is refused (and deleted).
+ - A session the game can't read is reported on stderr (`Horizon: not signed in: …`), and online-mode servers
+   will refuse the player.
+ 
++### Mods on standard input
++
++With `--mods-stdin` a launcher hands over content and wasm mods without writing them to the disk. Standard input then
++starts with this frame, integers big endian, and the session JSON of `--session-stdin` follows it to the end:
++
++```text
++"HZNMODS1\n"                    9 bytes
++u32                             the number of mods, 0 to 64
++for each mod:
++  u16, then the path in UTF-8   horizon-mods/<name>.hmod, each name (1 to 200 characters) once
++  32 bytes                      the SHA-256 of the package
++  u64, then the package         1 byte to 128 MiB; all packages together at most 512 MiB
++```
++
++- The mods are on whatever `horizon-mods.txt` says, and win over a file in the game folder with the same id or namespace.
++- The game writes no compiled module, sprite, image or recipe cache while such a mod is loaded, so a start takes
++  longer, and refuses the texture dump (F3+S) and `render-capture`. The merged block, item and world generation tables
++  (`.horizon-cache/mod-content`) are still written; the game removes them as it exits.
++- A frame that breaks a rule, a package the game can't read and a native mod end the start with exit code 2 and the
++  reason on stderr. The option is refused with `--dedicated`, `convert` and `--warm-cache`.
++- The mods are in the game's memory: this keeps them off the disk, not from someone who reads that memory.
++
+ ## Preparing
+ 
+ `horizon-prepare` turns the player's own Minecraft files into the resources `horizon-client --resources` reads. It
+diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
+index fce87b5838..e5f2c8d96f 100644
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -1096,6 +1096,11 @@ impl HudAtlas {
+     /// `TextureAtlas.dumpContents` for this atlas: `dir` is `screenshots/debug`,
+     /// the folder `TextureUtil.getDebugTexturePath` names.
+     pub fn dump_contents(&self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
++        if horizon_mod_package::memory::loaded() {
++            return Err(std::io::Error::other(
++                "refused: a mod from standard input is loaded",
++            ));
++        }
+         // `pixels()`: the copy `pack_pixels` compressed once the GPU had the
+         // atlas, decompressed; vanilla reads the texture back from the GPU.
+         let pixels = self.pixels();
 -- 
 2.54.0.windows.1
 

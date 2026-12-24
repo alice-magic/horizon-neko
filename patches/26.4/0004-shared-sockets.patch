@@ -9,11 +9,12 @@ memory, makes that fail, and with it every connection to a server ("An invalid
 argument was supplied", os error 10022). A connection's halves now share the
 socket instead.
 ---
+
 diff --git a/crates/horizon-client/src/lan/io_pool.rs b/crates/horizon-client/src/lan/io_pool.rs
-index c9ab4da04e..d6fb447193 100644
+index 70ea05a51e..e6ccbd09b1 100644
 --- a/crates/horizon-client/src/lan/io_pool.rs
 +++ b/crates/horizon-client/src/lan/io_pool.rs
-@@ -678,7 +678,8 @@ impl Conn {
+@@ -720,7 +720,8 @@ impl Conn {
      ) -> Result<Self, ()> {
          let io = match a.socket {
              Socket::Tcp(stream) => {
