@@ -96,7 +96,8 @@ jobs:
           - { os: windows-11-arm, asset: horizon-windows-arm64.zip, exe: .exe, optional: true }
           - { os: ubuntu-22.04, asset: horizon-linux-x86_64.tar.gz, exe: "", optional: false }
           - { os: macos-15, asset: horizon-macos-arm64.zip, exe: "", optional: false }
-          - { os: macos-15, asset: horizon-macos-x64.zip, exe: "", target: x86_64-apple-darwin, optional: true }
+          # Its own kind of runner: of two jobs asking for macos-15 at once, one found none.
+          - { os: macos-15-intel, asset: horizon-macos-x64.zip, exe: "", target: x86_64-apple-darwin, optional: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     defaults:
