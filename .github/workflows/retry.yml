@@ -1,0 +1,31 @@
+# GitHub gives up on a job that found no free runner within 15 minutes (its Macs are often all
+# taken) and ends it as cancelled. This runs such jobs of a build again, up to five times;
+# the clients already built are kept. A build that failed for another reason stays failed.
+name: retry
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          set -euo pipefail
+          # No runner: cancelled without one step done.
+          jobs="$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100")"
+          waiting="$(jq -r '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name] | join(", ")' <<<"$jobs")"
+          broken="$(jq -r '[.jobs[] | select(.conclusion == "failure" and .name != "release") | .name] | join(", ")' <<<"$jobs")"
+          echo "no runner: ${waiting:-none}; failed: ${broken:-none}"
+          if [[ -n "$waiting" && -z "$broken" ]]; then gh run rerun "$RUN" --failed; fi
