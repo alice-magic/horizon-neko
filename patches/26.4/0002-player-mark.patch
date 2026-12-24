@@ -148,10 +148,10 @@ index 7237345ddd..e91b9f0587 100644
  pub mod menu_blur;
  pub mod menu_style;
 diff --git a/crates/horizon-client-render/src/tab_list.rs b/crates/horizon-client-render/src/tab_list.rs
-index a535e30ab3..e69c6ccbc7 100644
+index 94f036a22c..422ac4867e 100644
 --- a/crates/horizon-client-render/src/tab_list.rs
 +++ b/crates/horizon-client-render/src/tab_list.rs
-@@ -401,7 +401,7 @@ struct LayoutCache {
+@@ -407,7 +407,7 @@ struct LayoutCache {
      language: Option<std::sync::Arc<crate::lang::Language>>,
      dimensions: (i32, bool, u32, u64),
      latency: (i32, bool),
@@ -160,7 +160,7 @@ index a535e30ab3..e69c6ccbc7 100644
      draws: Vec<GuiDraw>,
      insertions: Vec<(usize, Insertion)>,
  }
-@@ -473,7 +473,11 @@ impl TabList {
+@@ -479,7 +479,11 @@ impl TabList {
          );
          let language = crate::lang::current();
          let dimensions = (i.screen_width, i.online_mode, i.background, font.epoch());
@@ -173,7 +173,7 @@ index a535e30ab3..e69c6ccbc7 100644
          let valid = self.cache.as_ref().is_some_and(|c| {
              c.players == i.players
                  && c.board == *i.board
-@@ -560,7 +564,7 @@ impl TabList {
+@@ -566,7 +570,7 @@ impl TabList {
          let mut max_score = 0;
          let mut entries = Vec::with_capacity(players.len());
          for p in &players {
@@ -198,10 +198,10 @@ index ab6bb5d5e4..98e0414dfa 100644
                  // EntityRenderer.extractNameTags: the score shows within the
                  // per-entity below-name distance (10 by default), under the name.
 diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index e3f46934c4..fce87b5838 100644
+index 1127d25dbb..4aff7b7032 100644
 --- a/crates/horizon-client-render/src/hud.rs
 +++ b/crates/horizon-client-render/src/hud.rs
-@@ -1941,7 +1941,10 @@ impl HudAtlas {
+@@ -1965,7 +1965,10 @@ impl HudAtlas {
          images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
          // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
          // textures are).
@@ -213,7 +213,7 @@ index e3f46934c4..fce87b5838 100644
              if !images.iter().any(|i| i.0 == image.0) {
                  images.push(image);
              }
-@@ -3929,6 +3932,8 @@ impl HudBatch {
+@@ -3955,6 +3958,8 @@ impl HudBatch {
                  sprite,
                  ..
              } => {

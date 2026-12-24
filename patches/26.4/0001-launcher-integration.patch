@@ -7,7 +7,7 @@ Subject: [PATCH] feat: launcher integration (window title, client brand, debug
 ---
 
 diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
-index 7be144c47c..909e390949 100644
+index 2c22c0a241..abb1eb942a 100644
 --- a/crates/horizon-client/src/client_lib.rs
 +++ b/crates/horizon-client/src/client_lib.rs
 @@ -151,6 +151,7 @@ pub mod music;
@@ -19,7 +19,7 @@ index 7be144c47c..909e390949 100644
  pub mod nether_portal;
  pub mod no_resources;
 diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
-index aa5b490a7d..6aa3290597 100644
+index 82766067f8..759305db70 100644
 --- a/crates/horizon-client/src/game/interface/debug_lines.rs
 +++ b/crates/horizon-client/src/game/interface/debug_lines.rs
 @@ -107,8 +107,10 @@ impl Game<'_> {
@@ -36,10 +36,10 @@ index aa5b490a7d..6aa3290597 100644
                  "gpu_utilization" => overlay::gpu_utilization(d, self.gpu_utilization),
                  "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index b967f6b108..f39ad692ca 100644
+index 129aa6950b..bfb29d9cb0 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
-@@ -120,7 +120,9 @@ impl Loading {
+@@ -123,7 +123,9 @@ impl Loading {
              .map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
@@ -155,7 +155,7 @@ index 0000000000..4464bbf2b4
 +    }
 +}
 diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
-index 4873480ed5..111a9bc77e 100644
+index 87c42e6923..8009964702 100644
 --- a/crates/horizon-client/src/net.rs
 +++ b/crates/horizon-client/src/net.rs
 @@ -1416,7 +1416,10 @@ fn join_server_waiting(
@@ -170,7 +170,7 @@ index 4873480ed5..111a9bc77e 100644
              Err(error) => {
                  let retry_after = error.retry_after();
                  if matches!(error, crate::auth::JoinError::RateLimited { .. })
-@@ -3134,7 +3137,7 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>)
+@@ -3146,7 +3149,7 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>)
  /// `ClientBrandRetriever.getClientModName`: vanilla's default client brand.
  fn brand() -> Vec<u8> {
      let mut w = horizon_protocol::buf::Writer::new();
