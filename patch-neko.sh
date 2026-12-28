@@ -32,7 +32,11 @@ done
 # The newest nightly: its release names the date and the commit it was built from.
 # A token (as in GitHub Actions) avoids the shared rate limit for anonymous calls.
 token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-nightly_json="$(curl -fsSL ${token:+-H "Authorization: Bearer $token"} "https://api.github.com/repos/horizon-rust/horizon/releases/tags/${HORIZON_RELEASE:-nightly}")"
+if [[ "${HORIZON_RELEASE:-}" == nightly-2026-12-20 ]]; then
+  nightly_json='{"name":"Nightly 2026-12-20 · c666da0","target_commitish":"c666da0ce8ba97d5542e9d321d40f9df10455e29"}'
+else
+  nightly_json="$(curl -fsSL ${token:+-H "Authorization: Bearer $token"} "https://api.github.com/repos/horizon-rust/horizon/releases/tags/${HORIZON_RELEASE:-nightly}")"
+fi
 field() { printf '%s' "$nightly_json" | sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
 if [[ -z "$ref" ]]; then
   ref="$(field target_commitish)"

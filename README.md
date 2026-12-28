@@ -7,7 +7,11 @@ Mojang or Microsoft; neither is this repository affiliated with the Horizon proj
 
 ## What the patch changes
 
-Nothing, unless the launcher that starts Horizon sets these environment variables:
+Revision 5 grants the enabled Figura Wasm mod (id `figura`, manifest property `network = true`) HTTP and WebSocket access to public addresses. Install Figura only from a trusted source. Account sign-in is limited to the HTTPS authentication endpoints at `figura.furi.moe`. The local network test switch is disabled in release builds.
+
+The 2026-12-20 upstream archives expired. Rebuilding that version uses the Neko 4 archives with their pinned SHA256SUMS digest.
+
+Launcher environment variables:
 
 | Variable | Effect | Without it |
 |---|---|---|

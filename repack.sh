@@ -22,6 +22,12 @@ cd "$work"
 # Horizon's release keys (crates/horizon-release-sign/release-keys.txt).
 keys=(MU4oiIQcCxkZvbwSjjXs7SySCuM6ywRQ3nGaJYZG0gw= m++JJAsVOqwwVfOArWR4yvwctB7mxJbeapvFs2ZcUfw=)
 
+# The upstream 26.3 release expired. Pin the checksums of the published Neko 4 repack.
+if [[ "$upstream" == nightly-2026-12-20-c666da0 ]]; then
+  base="https://github.com/alice-magic/horizon-neko/releases/download/$upstream-neko4"
+  curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
+  echo "0b0d52d1989150785a9f3c9667bbb21449335ab791da4eda1ad248eee7204763  SHA256SUMS" | sha256sum -c -
+else
 base="https://github.com/horizon-rust/horizon/releases/download/${HORIZON_RELEASE:-nightly}"
 curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
 curl -fsSL -o SHA256SUMS.v2.sig "$base/SHA256SUMS.v2.sig"
@@ -42,6 +48,8 @@ for sig in $(cat SHA256SUMS.v2.sig); do
 done
 [[ "$verified" == 1 ]] || { echo "Horizon's signature does not match $upstream" >&2; exit 1; }
 echo "Horizon's signature for $upstream: OK"
+
+fi
 
 : > "$out/SHA256SUMS"
 : > "$out/CLIENT_SHA256"

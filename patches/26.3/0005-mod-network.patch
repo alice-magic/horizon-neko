@@ -1,0 +1,874 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index daa59b6..ace51a0 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -12534,6 +12534,7 @@ pub(crate) fn run_with(
+         use mod_api::__private::game::RegistrationContextNew;
+         let context = mod_api::RegistrationContext::new();
+         let inventory: Vec<_> = context.mods().iter().cloned().collect();
++        mod_net::grant(&inventory);
+         crate::entry::initialize_code(&inventory);
+     }
+     horizon_engine_slots::seal().expect("engine registration seals once at startup");
+diff --git a/crates/horizon-client/src/game/modding/mod_net.rs b/crates/horizon-client/src/game/modding/mod_net.rs
+new file mode 100644
+index 0000000..fae4801
+--- /dev/null
++++ b/crates/horizon-client/src/game/modding/mod_net.rs
+@@ -0,0 +1,825 @@
++//! The network for sandboxed mods. The Figura wasm mod whose manifest says `[properties] network = true` gets HTTP requests,
++//! WebSockets and a sign-in with the player's account, over calls every wasm mod can already link: what it asks for
++//! goes in as a binary `websocket_send` to ticket 0, which no connection ever has, and what comes of it is read as the
++//! client resource `horizon:mod_net`. A game without this file refuses the first with `NotPermitted`, so one build of a
++//! mod runs on both and knows where it is.
++//!
++//! Only public addresses are reached, whatever a name resolves to. The account's access token never leaves the game: a
++//! sign-in hands the mod the service's own token.
++//!
++//! Numbers are little-endian; a text is its length (u16) and its UTF-8. A command is `op: u8, id: u32` and:
++//!
++//! | op | rest |
++//! |---|---|
++//! | 0 hello | nothing |
++//! | 1 request | flags u8 (1: the body follows in parts), seconds u16, most u32 (of the answer's body), method, url, headers u16 and name, value of each, then the body |
++//! | 2 part of a body | last u8, bytes |
++//! | 3 cancel | nothing: also closes a socket |
++//! | 4 open a socket | url |
++//! | 5 send on it | kind u8 (0 text, 1 binary), bytes |
++//! | 6 sign in | id_url, verify_url: the first answers with an id the account joins, the second gets it appended |
++//!
++//! What is read is a row of events, `length: u32` (of what follows it), `kind: u8, id: u32` and:
++//!
++//! | kind | rest |
++//! |---|---|
++//! | 0 hello | version u8, whether there is an account u8 |
++//! | 1 answer | status u16, headers u16 and name, value of each |
++//! | 2 part of its body | last u8, bytes |
++//! | 3 failed | why |
++//! | 4 socket open | nothing |
++//! | 5 text, 6 binary | the message |
++//! | 7 socket closed | code u16, reason |
++//! | 8 signed in | the service's token |
++use horizon_server_files::mod_http::{Allowed, Target, allow_public, allow_public_websocket};
++use mod_api::{PackageInfo, PropertyValue, WebSocketError, WebSocketMessage};
++use std::collections::{HashMap, HashSet};
++use std::io::Read;
++use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
++use std::sync::{Arc, LazyLock, Mutex, OnceLock};
++use std::time::{Duration, Instant};
++use tungstenite::protocol::WebSocketConfig;
++use tungstenite::stream::MaybeTlsStream;
++use tungstenite::{Error as WsError, Message, WebSocket, client_tls_with_config};
++
++/// The resource a mod reads its events from.
++pub(super) const RESOURCE: (&str, &str) = ("horizon", "mod_net");
++const VERSION: u8 = 1;
++const PROPERTY: &str = "network";
++/// What one mod may have at once.
++const MOST_REQUESTS: usize = 16;
++const MOST_SOCKETS: usize = 4;
++/// The most of a request's body, and of an answer's.
++const MOST_BODY: usize = 128 << 20;
++const MOST_SECONDS: u16 = 600;
++/// An answer's body comes in parts of so many bytes, and a read hands over events up to so many.
++const PART: usize = 64 << 10;
++const READ: usize = 1 << 20;
++/// The most events that wait for a mod: a thread that has another waits, too, but no longer than a mod may go without
++/// reading any. Then it was stopped.
++const WAITING: usize = 32;
++const READS_WITHIN: Duration = Duration::from_secs(60);
++/// The most messages that wait for a socket to take them.
++const UNSENT: usize = 64;
++const MOST_MESSAGE: usize = 1 << 20;
++const CONNECT: Duration = Duration::from_secs(10);
++/// How long a socket's thread listens before it looks for something to send.
++const LISTENS: Duration = Duration::from_millis(15);
++/// Lets tests reach a server on the same machine, and sign in there without an account. Whoever sets it owns the
++/// game's process already.
++const LOCAL: &str = "HORIZON_MOD_NET_LOCAL";
++
++static GRANTED: OnceLock<HashSet<String>> = OnceLock::new();
++static TUNNELS: LazyLock<Mutex<HashMap<String, Tunnel>>> = LazyLock::new(Mutex::default);
++
++/// Remembers which of the mods that were loaded may use the network.
++pub(crate) fn grant(inventory: &[PackageInfo]) {
++    let asks = |info: &&PackageInfo| {
++        info.id() == "figura" && info.property(PROPERTY) == Some(&PropertyValue::Boolean(true))
++            && info.runtime() == Some(mod_api::PackageRuntime::Wasm)
++    };
++    let ids: HashSet<_> = inventory
++        .iter()
++        .filter(asks)
++        .map(|info| info.id().to_owned())
++        .collect();
++    for id in &ids {
++        log::info!("mod {id}: may use the network");
++    }
++    let _ = GRANTED.set(ids);
++}
++
++/// A command of the mod `owner`; None when it may not use the network.
++pub(super) fn send(owner: &str, message: &WebSocketMessage) -> Option<Result<(), WebSocketError>> {
++    if !GRANTED.get().is_some_and(|ids| ids.contains(owner)) {
++        return None;
++    }
++    let WebSocketMessage::Binary(bytes) = message else {
++        return Some(Err(WebSocketError::NotFound));
++    };
++    if bytes.len() > MOST_MESSAGE {
++        return Some(Err(WebSocketError::TooLarge));
++    }
++    let mut tunnels = lock(&TUNNELS);
++    let tunnel = tunnels
++        .entry(owner.to_owned())
++        .or_insert_with(|| Tunnel::new(owner));
++    Some(
++        tunnel
++            .command(&mut Bytes(bytes))
++            .ok_or(WebSocketError::NotFound),
++    )
++}
++
++/// The events that wait for the mod `owner`; None when it never sent a command.
++pub(super) fn read(owner: &str) -> Option<Vec<u8>> {
++    Some(lock(&TUNNELS).get(owner)?.read())
++}
++
++fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++/// Reads numbers and texts one after the other; None past the end.
++struct Bytes<'a>(&'a [u8]);
++
++impl<'a> Bytes<'a> {
++    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
++        let (taken, rest) = self.0.split_at_checked(count)?;
++        self.0 = rest;
++        Some(taken)
++    }
++
++    fn number<const N: usize>(&mut self) -> Option<[u8; N]> {
++        self.take(N)?.try_into().ok()
++    }
++
++    fn u8(&mut self) -> Option<u8> {
++        self.number().map(u8::from_le_bytes)
++    }
++
++    fn u16(&mut self) -> Option<u16> {
++        self.number().map(u16::from_le_bytes)
++    }
++
++    fn u32(&mut self) -> Option<u32> {
++        self.number().map(u32::from_le_bytes)
++    }
++
++    fn text(&mut self) -> Option<String> {
++        let length = self.u16()?;
++        String::from_utf8(self.take(length.into())?.to_vec()).ok()
++    }
++
++    fn pairs(&mut self) -> Option<Vec<(String, String)>> {
++        let count = self.u16()?;
++        (0..count)
++            .map(|_| Some((self.text()?, self.text()?)))
++            .collect()
++    }
++
++    fn rest(&mut self) -> Vec<u8> {
++        std::mem::take(&mut self.0).to_vec()
++    }
++}
++
++fn put_text(into: &mut Vec<u8>, text: &str) {
++    let mut end = text.len().min(u16::MAX.into());
++    while !text.is_char_boundary(end) {
++        end -= 1;
++    }
++    into.extend((end as u16).to_le_bytes());
++    into.extend(&text.as_bytes()[..end]);
++}
++
++/// Where the threads of one request or socket leave their events.
++#[derive(Clone)]
++struct Out {
++    id: u32,
++    owner: Arc<str>,
++    events: SyncSender<Vec<u8>>,
++    is_over: Arc<AtomicBool>,
++    /// When the mod last read its events.
++    read_at: Arc<Mutex<Instant>>,
++}
++
++impl Out {
++    fn is_over(&self) -> bool {
++        self.is_over.load(Ordering::Acquire) || lock(&self.read_at).elapsed() > READS_WITHIN
++    }
++
++    /// Whether anybody still listens. It waits for a mod that has much to read.
++    fn tell(&self, kind: u8, rest: &[u8]) -> bool {
++        let length = 5 + rest.len() as u32;
++        let mut event = Vec::with_capacity(rest.len() + 9);
++        event.extend(length.to_le_bytes());
++        event.push(kind);
++        event.extend(self.id.to_le_bytes());
++        event.extend(rest);
++        while !self.is_over() {
++            match self.events.try_send(event) {
++                Ok(()) => return true,
++                Err(TrySendError::Full(unsent)) => event = unsent,
++                Err(TrySendError::Disconnected(_)) => return false,
++            }
++            std::thread::sleep(LISTENS);
++        }
++        false
++    }
++
++    fn fail(&self, why: &str) {
++        let mut rest = Vec::new();
++        put_text(&mut rest, why);
++        self.tell(3, &rest);
++    }
++
++    fn close(&self, code: u16, reason: &str) {
++        let mut rest = code.to_le_bytes().to_vec();
++        put_text(&mut rest, reason);
++        self.tell(7, &rest);
++    }
++}
++
++struct Ask {
++    seconds: u16,
++    most: usize,
++    method: String,
++    url: String,
++    headers: Vec<(String, String)>,
++    body: Vec<u8>,
++}
++
++impl Ask {
++    fn read(bytes: &mut Bytes<'_>) -> Option<(bool, Self)> {
++        let has_parts = bytes.u8()? & 1 != 0;
++        let ask = Self {
++            seconds: bytes.u16()?.clamp(1, MOST_SECONDS),
++            most: (bytes.u32()? as usize).min(MOST_BODY),
++            method: bytes.text()?,
++            url: bytes.text()?,
++            headers: bytes.pairs()?,
++            body: bytes.rest(),
++        };
++        Some((has_parts, ask))
++    }
++
++    fn get(url: String) -> Self {
++        Self {
++            seconds: 15,
++            most: 64 << 10,
++            method: "GET".into(),
++            url,
++            headers: Vec::new(),
++            body: Vec::new(),
++        }
++    }
++}
++
++/// What a mod has under way.
++struct Tunnel {
++    owner: Arc<str>,
++    events: SyncSender<Vec<u8>>,
++    waiting: Receiver<Vec<u8>>,
++    /// Requests whose bodies are not all there yet.
++    parts: HashMap<u32, Ask>,
++    /// By id: set once nobody wants its events any more. The count beside it is 1 more while a thread works on it.
++    active: HashMap<u32, Arc<AtomicBool>>,
++    sockets: HashMap<u32, SyncSender<Message>>,
++    read_at: Arc<Mutex<Instant>>,
++}
++
++impl Tunnel {
++    fn new(owner: &str) -> Self {
++        let (events, waiting) = sync_channel(WAITING);
++        Self {
++            owner: owner.into(),
++            events,
++            waiting,
++            parts: HashMap::new(),
++            active: HashMap::new(),
++            sockets: HashMap::new(),
++            read_at: Arc::new(Mutex::new(Instant::now())),
++        }
++    }
++
++    fn read(&self) -> Vec<u8> {
++        *lock(&self.read_at) = Instant::now();
++        let mut all = Vec::new();
++        while all.len() < READ
++            && let Ok(event) = self.waiting.try_recv()
++        {
++            all.extend(event);
++        }
++        all
++    }
++
++    fn forget_what_is_over(&mut self) {
++        self.active.retain(|_, it| Arc::strong_count(it) > 1);
++        self.sockets.retain(|id, _| self.active.contains_key(id));
++    }
++
++    fn begin(&mut self, id: u32, most: usize) -> Option<Out> {
++        if self.active.len() >= most || self.active.contains_key(&id) {
++            return None;
++        }
++        let is_over = Arc::new(AtomicBool::new(false));
++        self.active.insert(id, is_over.clone());
++        Some(Out {
++            id,
++            owner: self.owner.clone(),
++            events: self.events.clone(),
++            is_over,
++            read_at: self.read_at.clone(),
++        })
++    }
++
++    fn spawn(out: Out, work: impl FnOnce(&Out) + Send + 'static) {
++        let thread = std::thread::Builder::new().name("mod-net".into());
++        if let Err(error) = thread.spawn(move || work(&out)) {
++            log::warn!("mod network: no thread: {error}");
++        }
++    }
++
++    /// None for a command that is none, or one too many.
++    fn command(&mut self, bytes: &mut Bytes<'_>) -> Option<()> {
++        let (op, id) = (bytes.u8()?, bytes.u32()?);
++        self.forget_what_is_over();
++        match op {
++            0 => {
++                let has_account = crate::auth::current().is_some() || is_local();
++                let out = self.begin(id, usize::MAX)?;
++                // Never waits: a mod that doesn't read has no use for it either.
++                let mut event = 7u32.to_le_bytes().to_vec();
++                event.push(0);
++                event.extend(id.to_le_bytes());
++                event.extend([VERSION, u8::from(has_account)]);
++                out.events.try_send(event).ok()
++            }
++            1 => {
++                let (has_parts, ask) = Ask::read(bytes)?;
++                if has_parts {
++                    let has_room = self.parts.len() < MOST_REQUESTS;
++                    return has_room.then(|| drop(self.parts.insert(id, ask)));
++                }
++                self.request(id, ask)
++            }
++            2 => {
++                let is_last = bytes.u8()? != 0;
++                let all: usize = self.parts.values().map(|ask| ask.body.len()).sum();
++                if all + bytes.0.len() > MOST_BODY {
++                    self.parts.remove(&id);
++                    return None;
++                }
++                let ask = self.parts.get_mut(&id)?;
++                ask.body.extend(bytes.0);
++                if is_last {
++                    let ask = self.parts.remove(&id)?;
++                    return self.request(id, ask);
++                }
++                Some(())
++            }
++            3 => {
++                self.parts.remove(&id);
++                self.sockets.remove(&id);
++                if let Some(is_over) = self.active.get(&id) {
++                    is_over.store(true, Ordering::Release);
++                }
++                Some(())
++            }
++            4 => {
++                let url = bytes.text()?;
++                if self.sockets.len() >= MOST_SOCKETS {
++                    return None;
++                }
++                let out = self.begin(id, MOST_REQUESTS)?;
++                let (send, commands) = sync_channel(UNSENT);
++                self.sockets.insert(id, send);
++                Self::spawn(out, move |out| socket(&url, &commands, out));
++                Some(())
++            }
++            5 => {
++                let kind = bytes.u8()?;
++                let message = match kind {
++                    0 => Message::text(String::from_utf8(bytes.rest()).ok()?),
++                    _ => Message::binary(bytes.rest()),
++                };
++                self.sockets.get(&id)?.try_send(message).ok()
++            }
++            6 => {
++                let (first, second) = (bytes.text()?, bytes.text()?);
++                let out = self.begin(id, MOST_REQUESTS)?;
++                Self::spawn(out, move |out| match sign_in(&first, &second, out) {
++                    Ok(token) => drop(out.tell(8, token.as_bytes())),
++                    Err(why) => out.fail(&why),
++                });
++                Some(())
++            }
++            _ => None,
++        }
++    }
++
++    fn request(&mut self, id: u32, ask: Ask) -> Option<()> {
++        let out = self.begin(id, MOST_REQUESTS)?;
++        Self::spawn(out, move |out| {
++            if let Err(why) = answer(ask, out) {
++                out.fail(&why);
++            }
++        });
++        Some(())
++    }
++}
++
++fn is_local() -> bool {
++    cfg!(test) && std::env::var_os(LOCAL).is_some()
++}
++
++/// The addresses a URL leads to, all of them public.
++fn addresses(allowed: &Allowed) -> Result<Vec<SocketAddr>, String> {
++    let all: Vec<SocketAddr> = match &allowed.host {
++        Target::Address(ip) => vec![SocketAddr::new(*ip, allowed.port)],
++        Target::Name(name) => (name.as_str(), allowed.port)
++            .to_socket_addrs()
++            .map_err(|_| format!("{name} is not known"))?
++            .collect(),
++    };
++    let may_be_local = is_local();
++    match all
++        .iter()
++        .all(|at| may_be_local || allowed.may_dial(at.ip()))
++    {
++        true if !all.is_empty() => Ok(all),
++        _ => Err("only public addresses are reached".into()),
++    }
++}
++
++/// Sends a request and waits for the answer's head. Any status is an answer, and a redirect is one, too.
++fn exchange(ask: Ask) -> Result<ureq::Response, String> {
++    // It is written into the request as it is.
++    let is_method = |byte: u8| byte.is_ascii_uppercase();
++    if !(1..=16).contains(&ask.method.len()) || !ask.method.bytes().all(is_method) {
++        return Err("not a method".into());
++    }
++    let allowed = allow_public(&ask.url).map_err(|_| "not a URL for http or https".to_owned())?;
++    let addresses = addresses(&allowed)?;
++    let agent = ureq::AgentBuilder::new()
++        .redirects(0)
++        .timeout_connect(CONNECT)
++        .timeout(Duration::from_secs(ask.seconds.into()))
++        .resolver(move |_: &str| -> std::io::Result<Vec<SocketAddr>> { Ok(addresses.clone()) })
++        .user_agent("Horizon-Mod-Http")
++        .build();
++    let mut request = agent.request(&ask.method, &allowed.url);
++    for (name, value) in &ask.headers {
++        request = request.set(name, value);
++    }
++    let sent = match ask.body.is_empty() && matches!(&*ask.method, "GET" | "HEAD") {
++        true => request.call(),
++        false => request.send_bytes(&ask.body),
++    };
++    match sent {
++        Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
++        // Its text names the URL, which may carry a token.
++        Err(ureq::Error::Transport(error)) => Err(error.kind().to_string()),
++    }
++}
++
++fn answer(ask: Ask, out: &Out) -> Result<(), String> {
++    let most = ask.most;
++    let response = exchange(ask)?;
++    let names: std::collections::BTreeSet<_> = response.headers_names().into_iter().collect();
++    let headers: Vec<_> = names
++        .iter()
++        .flat_map(|name| {
++            response
++                .all(name)
++                .into_iter()
++                .map(move |value| (name, value))
++        })
++        .collect();
++    let mut head = response.status().to_le_bytes().to_vec();
++    head.extend((headers.len() as u16).to_le_bytes());
++    for (name, value) in headers {
++        put_text(&mut head, name);
++        put_text(&mut head, value);
++    }
++    if !out.tell(1, &head) {
++        return Ok(());
++    }
++    let mut body = response.into_reader();
++    let (mut part, mut total) = (vec![0; PART], 0);
++    loop {
++        let count = body.read(&mut part).map_err(|error| error.to_string())?;
++        total += count;
++        if total > most {
++            return Err("the answer is too large".into());
++        }
++        let is_last = count == 0;
++        let event = [&[u8::from(is_last)], &part[..count]].concat();
++        if !out.tell(2, &event) || is_last {
++            return Ok(());
++        }
++    }
++}
++
++/// Gets an id from a service, has the player's account join it as a server, and gets the token for it. As with every
++/// client that signs in to somebody else's service this way, the service is trusted not to hand out the id of a server
++/// it wants to join as the player: a mod has to say so where the player chooses the service.
++fn sign_in(first: &str, second: &str, out: &Out) -> Result<String, String> {
++    if !is_local()
++        && (!first.starts_with("https://figura.furi.moe/api/auth/id?username=")
++            || second != "https://figura.furi.moe/api/auth/verify?id=")
++    {
++        return Err("account sign-in is restricted to Figura Cloud".into());
++    }
++    let session = crate::auth::current();
++    if session.is_none() && !is_local() {
++        return Err("no account is signed in".into());
++    }
++    // Without a certificate anybody on the way could put another server's id in, and join that as the player.
++    let is_safe = |url: &str| is_local() || url.starts_with("https://");
++    let host = |url: &str| allow_public(url).map(|it| (it.host, it.port)).ok();
++    let service = host(first).filter(|_| is_safe(first) && is_safe(second));
++    let service = service.ok_or("not a URL for https")?;
++    if host(second).as_ref() != Some(&service) {
++        return Err("both addresses have to be of one service".into());
++    }
++    let get = |url: String| -> Result<String, String> {
++        let response = exchange(Ask::get(url))?;
++        let status = response.status();
++        let mut text = String::new();
++        let mut body = response.into_reader().take(16 << 10);
++        body.read_to_string(&mut text)
++            .map_err(|error| error.to_string())?;
++        match status {
++            200 => Ok(text.trim().to_owned()),
++            _ => Err(format!("{status}: {}", text.trim())),
++        }
++    };
++    let id = get(first.to_owned())?;
++    // What the session service takes for a server: more would be somebody's else.
++    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
++        return Err("the service gave no id".into());
++    }
++    log::info!("mod {}: signs in to {:?}", out.owner, service.0);
++    if let Some(session) = session {
++        crate::auth::join_server(&session, &id).map_err(|error| format!("{error:?}"))?;
++    }
++    get(format!("{second}{id}"))
++}
++
++type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
++
++fn connect(url: &str) -> Result<Socket, String> {
++    let allowed = allow_public_websocket(url).map_err(|_| "not a URL for ws or wss".to_owned())?;
++    let mut last = "no address".to_owned();
++    for at in addresses(&allowed)? {
++        let stream = match TcpStream::connect_timeout(&at, CONNECT) {
++            Ok(stream) => stream,
++            Err(error) => {
++                last = error.to_string();
++                continue;
++            }
++        };
++        let _ = stream.set_nodelay(true);
++        let _ = stream.set_read_timeout(Some(CONNECT));
++        let _ = stream.set_write_timeout(Some(CONNECT));
++        let limits = WebSocketConfig::default()
++            .max_message_size(Some(2 * MOST_MESSAGE))
++            .max_frame_size(Some(2 * MOST_MESSAGE));
++        return client_tls_with_config(&allowed.url, stream, Some(limits), None)
++            .map(|(socket, _)| socket)
++            .map_err(|error| error.to_string());
++    }
++    Err(last)
++}
++
++fn listen_for(socket: &mut Socket, time: Duration) {
++    let stream = match socket.get_mut() {
++        MaybeTlsStream::Plain(stream) => stream,
++        MaybeTlsStream::Rustls(stream) => &mut stream.sock,
++        _ => return,
++    };
++    let _ = stream.set_read_timeout(Some(time));
++}
++
++fn socket(url: &str, commands: &Receiver<Message>, out: &Out) {
++    let mut socket = match connect(url) {
++        Ok(socket) => socket,
++        Err(why) => return out.fail(&why),
++    };
++    listen_for(&mut socket, LISTENS);
++    if !out.tell(4, &[]) {
++        return;
++    }
++    let lost = |error: &WsError| out.close(1006, &error.to_string());
++    loop {
++        loop {
++            match commands.try_recv() {
++                Ok(message) => {
++                    if let Err(error) = socket.send(message) {
++                        return lost(&error);
++                    }
++                }
++                Err(TryRecvError::Empty) => break,
++                // The mod closed it.
++                Err(TryRecvError::Disconnected) => {
++                    let _ = socket.close(None);
++                    let _ = socket.flush();
++                    return;
++                }
++            }
++        }
++        let is_wanted = match socket.read() {
++            Ok(Message::Text(text)) => out.tell(5, text.as_bytes()),
++            Ok(Message::Binary(bytes)) => out.tell(6, &bytes),
++            Ok(Message::Close(frame)) => {
++                let _ = socket.flush();
++                let (code, why) = frame.map_or((1005, String::new()), |frame| {
++                    (frame.code.into(), frame.reason.to_string())
++                });
++                return out.close(code, &why);
++            }
++            Ok(_) => true,
++            Err(WsError::Io(error))
++                if matches!(
++                    error.kind(),
++                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
++                ) =>
++            {
++                !out.is_over()
++            }
++            Err(error) => return lost(&error),
++        };
++        if !is_wanted {
++            return;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Write;
++    use std::net::TcpListener;
++    use std::time::Instant;
++
++    type Event = (u8, u32, Vec<u8>);
++
++    fn command(op: u8, id: u32, rest: &[u8]) -> Vec<u8> {
++        [&[op][..], &id.to_le_bytes(), rest].concat()
++    }
++
++    fn texts(all: &[&str]) -> Vec<u8> {
++        let mut bytes = Vec::new();
++        all.iter().for_each(|text| put_text(&mut bytes, text));
++        bytes
++    }
++
++    fn ask(flags: u8, most: u32, method: &str, url: &str, body: &[u8]) -> Vec<u8> {
++        let mut bytes = vec![flags, 5, 0];
++        bytes.extend(most.to_le_bytes());
++        bytes.extend(texts(&[method, url]));
++        bytes.extend(1u16.to_le_bytes());
++        bytes.extend(texts(&["token", "secret"]));
++        bytes.extend(body);
++        bytes
++    }
++
++    fn does(tunnel: &mut Tunnel, bytes: &[u8]) -> bool {
++        tunnel.command(&mut Bytes(bytes)).is_some()
++    }
++
++    /// The next events, until one of this kind.
++    fn until(tunnel: &Tunnel, kind: u8) -> Vec<Event> {
++        let (begin, mut all) = (Instant::now(), Vec::new());
++        while begin.elapsed() < Duration::from_secs(10) {
++            let read = tunnel.read();
++            let mut bytes = Bytes(&read);
++            while let Some(length) = bytes.u32() {
++                let mut event = Bytes(bytes.take(length as usize).unwrap());
++                all.push((event.u8().unwrap(), event.u32().unwrap(), event.rest()));
++            }
++            if all.iter().any(|(it, ..)| *it == kind) {
++                return all;
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        panic!("no event {kind} among {all:?}");
++    }
++
++    /// Answers one request with `reply`; the request as it came.
++    fn serve(reply: &'static [u8]) -> (String, std::thread::JoinHandle<String>) {
++        // SAFETY: every test that runs this sets the same value, and nothing else reads or writes it.
++        unsafe { std::env::set_var(LOCAL, "1") };
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let at = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
++        let thread = std::thread::spawn(move || {
++            let (mut stream, _) = listener.accept().unwrap();
++            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
++            let (mut all, mut part) = (Vec::new(), [0; 4096]);
++            while let Ok(count) = stream.read(&mut part)
++                && count > 0
++            {
++                all.extend(&part[..count]);
++            }
++            stream.write_all(reply).unwrap();
++            String::from_utf8_lossy(&all).into_owned()
++        });
++        (at, thread)
++    }
++
++    #[test]
++    fn a_request_goes_out_with_its_method_headers_and_body_and_the_answer_comes_in_parts() {
++        let (at, server) = serve(
++            b"HTTP/1.1 201 Created\r\nX-One: a\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
++        );
++        let mut tunnel = Tunnel::new("test");
++        let url = format!("http://{at}/api/avatar");
++        assert!(does(
++            &mut tunnel,
++            &command(1, 7, &ask(1, 99, "PUT", &url, b"ab"))
++        ));
++        assert!(does(&mut tunnel, &command(2, 7, b"\x00cd")));
++        assert!(does(&mut tunnel, &command(2, 7, b"\x01ef")));
++        let mut events = Vec::new();
++        while !events
++            .iter()
++            .any(|(kind, _, rest): &Event| *kind == 2 && rest[0] == 1)
++        {
++            events.extend(until(&tunnel, 2));
++        }
++        let request = server.join().unwrap();
++        assert!(
++            request.starts_with("PUT /api/avatar HTTP/1.1\r\n"),
++            "{request}"
++        );
++        assert!(request.contains("token: secret") && request.ends_with("\r\n\r\nabcdef"));
++        assert!(events.iter().all(|(_, id, _)| *id == 7));
++        let mut head = Bytes(&events[0].2);
++        assert_eq!((events[0].0, head.u16()), (1, Some(201)));
++        assert!(
++            head.pairs()
++                .unwrap()
++                .contains(&("x-one".into(), "a".into()))
++        );
++        let body = events.iter().filter(|(kind, ..)| *kind == 2);
++        assert_eq!(
++            body.flat_map(|it| it.2[1..].to_vec()).collect::<Vec<_>>(),
++            b"hello"
++        );
++    }
++
++    #[test]
++    fn an_answer_that_is_too_large_and_an_address_that_is_none_fail() {
++        let (at, _server) =
++            serve(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
++        let mut tunnel = Tunnel::new("test");
++        let url = format!("http://{at}/");
++        assert!(does(
++            &mut tunnel,
++            &command(1, 1, &ask(0, 4, "GET", &url, b""))
++        ));
++        assert_eq!(until(&tunnel, 3).last().unwrap().1, 1);
++        assert!(does(
++            &mut tunnel,
++            &command(1, 2, &ask(0, 4, "GET", "file:///c:/x", b""))
++        ));
++        assert_eq!(until(&tunnel, 3).last().unwrap().1, 2);
++        let local = allow_public("http://127.0.0.1/").unwrap();
++        assert!(!local.may_dial("127.0.0.1".parse().unwrap()));
++    }
++
++    #[test]
++    fn a_socket_carries_messages_both_ways_and_tells_why_it_closed() {
++        // SAFETY: as in `serve`.
++        unsafe { std::env::set_var(LOCAL, "1") };
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let url = format!(
++            "ws://127.0.0.1:{}/ws",
++            listener.local_addr().unwrap().port()
++        );
++        let server = std::thread::spawn(move || {
++            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
++            let heard = socket.read().unwrap();
++            socket.send(heard).unwrap();
++            let frame = tungstenite::protocol::CloseFrame {
++                code: 4000.into(),
++                reason: "again".into(),
++            };
++            socket.close(Some(frame)).unwrap();
++            while socket.read().is_ok() {}
++        });
++        let mut tunnel = Tunnel::new("test");
++        assert!(does(&mut tunnel, &command(4, 3, &texts(&[&url]))));
++        until(&tunnel, 4);
++        assert!(does(&mut tunnel, &command(5, 3, b"\x01\x02\x03")));
++        let events = until(&tunnel, 7);
++        assert_eq!(events[0], (6, 3, vec![2, 3]));
++        let mut closed = Bytes(&events[1].2);
++        assert_eq!(
++            (closed.u16(), closed.text()),
++            (Some(4000), Some("again".into()))
++        );
++        server.join().unwrap();
++    }
++
++    #[test]
++    fn what_is_no_command_is_refused_and_ends_nothing() {
++        let mut tunnel = Tunnel::new("test");
++        for bytes in [
++            &b""[..],
++            b"\x01",
++            b"\x09\0\0\0\0",
++            b"\x05\x01\0\0\0\x00a",
++            b"\x04\x01\0\0\0\xff\xffx",
++        ] {
++            assert!(!does(&mut tunnel, bytes), "{bytes:?}");
++        }
++        assert!(does(&mut tunnel, &command(0, 0, b"")));
++        assert_eq!(until(&tunnel, 0)[0].2[0], VERSION);
++        assert_eq!(send("nobody", &WebSocketMessage::Binary(vec![0; 5])), None);
++        assert_eq!(read("nobody"), None);
++    }
++}
+diff --git a/crates/horizon-client/src/game/modding/native_resources.rs b/crates/horizon-client/src/game/modding/native_resources.rs
+index 9b776e0..937b58a 100644
+--- a/crates/horizon-client/src/game/modding/native_resources.rs
++++ b/crates/horizon-client/src/game/modding/native_resources.rs
+@@ -54,6 +54,9 @@ impl Game<'_> {
+         pack_type: PackType,
+         identifier: &Identifier,
+     ) -> Option<Vec<u8>> {
++        if (identifier.namespace(), identifier.path()) == super::mod_net::RESOURCE {
++            return super::mod_net::read(mod_api::content::crash::current_native_mod()?);
++        }
+         let (top, sources) = self.resource_stack_sources(pack_type)?;
+         let name = format!("{top}/{}/{}", identifier.namespace(), identifier.path());
+         read_winning_resource(&sources, &name, mod_api::MAX_RESOURCE_BYTES)
+diff --git a/crates/horizon-client/src/game/modding/native_websocket.rs b/crates/horizon-client/src/game/modding/native_websocket.rs
+index d40d447..e8cb706 100644
+--- a/crates/horizon-client/src/game/modding/native_websocket.rs
++++ b/crates/horizon-client/src/game/modding/native_websocket.rs
+@@ -853,6 +853,12 @@ impl Game<'_> {
+         socket: WebSocketTicket,
+         message: &WebSocketMessage,
+     ) -> Result<(), WebSocketError> {
++        if socket.0 == 0
++            && let Some(owner) = mod_api::content::crash::current_native_mod()
++            && let Some(answer) = super::mod_net::send(owner, message)
++        {
++            return answer;
++        }
+         let owner = self.websocket_owner()?;
+         self.native_lifecycle.websocket.send(owner, socket, message)
+     }
