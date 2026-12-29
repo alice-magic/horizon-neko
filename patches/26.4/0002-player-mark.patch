@@ -8,9 +8,34 @@ HORIZON_PLAYER_MARK_ICON (a PNG, at most 64x64) and HORIZON_PLAYER_MARK_LIST (a 
 Co-Authored-By: Rina <rina@furimoe.com>
 ---
 
+diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
+index 970108ca..3205321a 100644
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -2039,7 +2039,10 @@ impl HudAtlas {
+         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
+         // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
+         // textures are).
+-        for image in crate::pad_glyph::images().chain(crate::mark_sprite::image()) {
++        for image in crate::pad_glyph::images()
++            .chain(crate::mark_sprite::image())
++            .chain(crate::launcher_mark::image())
++        {
+             if !images.iter().any(|i| i.0 == image.0) {
+                 images.push(image);
+             }
+@@ -4156,6 +4159,8 @@ impl HudBatch {
+                 sprite,
+                 ..
+             } => {
++                // A launcher's mark sits on the text like a glyph, not a pixel above it as objects do.
++                let y = if sprite == crate::launcher_mark::SPRITE { y + 1.0 } else { y };
+                 let dynamic = &atlas.dynamic_sprites;
+                 if !dynamic.is_empty()
+                     && atlas_name.strip_prefix("minecraft:").unwrap_or(atlas_name) == "gui"
 diff --git a/crates/horizon-client-render/src/launcher_mark.rs b/crates/horizon-client-render/src/launcher_mark.rs
 new file mode 100644
-index 0000000000..4e3d5c6664
+index 00000000..4e3d5c66
 --- /dev/null
 +++ b/crates/horizon-client-render/src/launcher_mark.rs
 @@ -0,0 +1,121 @@
@@ -136,10 +161,10 @@ index 0000000000..4e3d5c6664
 +    }
 +}
 diff --git a/crates/horizon-client-render/src/lib.rs b/crates/horizon-client-render/src/lib.rs
-index 7237345ddd..e91b9f0587 100644
+index 5a6f3441..3ea8520a 100644
 --- a/crates/horizon-client-render/src/lib.rs
 +++ b/crates/horizon-client-render/src/lib.rs
-@@ -80,6 +80,7 @@ pub mod level_loading;
+@@ -85,6 +85,7 @@ pub mod level_loading;
  pub mod light;
  pub mod lod;
  pub mod logging;
@@ -148,19 +173,19 @@ index 7237345ddd..e91b9f0587 100644
  pub mod menu_blur;
  pub mod menu_style;
 diff --git a/crates/horizon-client-render/src/tab_list.rs b/crates/horizon-client-render/src/tab_list.rs
-index 94f036a22c..422ac4867e 100644
+index 17bfe6b4..054dc8b6 100644
 --- a/crates/horizon-client-render/src/tab_list.rs
 +++ b/crates/horizon-client-render/src/tab_list.rs
-@@ -407,7 +407,7 @@ struct LayoutCache {
+@@ -422,7 +422,7 @@ struct LayoutCache {
      language: Option<std::sync::Arc<crate::lang::Language>>,
      dimensions: (i32, bool, u32, u64),
      latency: (i32, bool),
 -    flags: Vec<bool>,
 +    flags: Vec<(bool, bool)>,
-     draws: Vec<GuiDraw>,
-     insertions: Vec<(usize, Insertion)>,
- }
-@@ -479,7 +479,11 @@ impl TabList {
+     replaced: Option<TabTexts>,
+     /// Shared with the caller: a cache hit hands this out instead of
+     /// deep-cloning every draw (each styled text span allocates) per frame.
+@@ -497,7 +497,11 @@ impl TabList {
          );
          let language = crate::lang::current();
          let dimensions = (i.screen_width, i.online_mode, i.background, font.epoch());
@@ -173,23 +198,22 @@ index 94f036a22c..422ac4867e 100644
          let valid = self.cache.as_ref().is_some_and(|c| {
              c.players == i.players
                  && c.board == *i.board
-@@ -566,7 +570,7 @@ impl TabList {
+@@ -624,6 +628,7 @@ impl TabList {
          let mut max_score = 0;
          let mut entries = Vec::with_capacity(players.len());
-         for p in &players {
--            let name = name_for_display(p, i.board).resolve_legacy();
-+            let name = crate::launcher_mark::decorate(p.uuid, name_for_display(p, i.board).resolve_legacy());
+         for (p, (name, number)) in players.iter().zip(texts.rows) {
++            let name = crate::launcher_mark::decorate(p.uuid, name);
              max_name = max_name.max(width(&name));
              let mut entry = Entry {
                  name,
 diff --git a/crates/horizon-client/src/game/interface/names.rs b/crates/horizon-client/src/game/interface/names.rs
-index ab6bb5d5e4..98e0414dfa 100644
+index db5d9dda..5d09e2ef 100644
 --- a/crates/horizon-client/src/game/interface/names.rs
 +++ b/crates/horizon-client/src/game/interface/names.rs
-@@ -433,6 +433,10 @@ impl Game<'_> {
-                 let shown = text
-                     .map(|text| Text::untrusted(text).resolve_legacy())
-                     .unwrap_or(shown);
+@@ -436,6 +436,10 @@ impl Game<'_> {
+                     shown = self.player_text(&name, uuid);
+                 }
+                 let shown = resolve_tag_text(text.map(Text::untrusted).unwrap_or(shown));
 +                let shown = match self.remote_player_uuid(m.id).filter(|_| player) {
 +                    Some(uuid) => horizon_client_render::launcher_mark::decorate(uuid, shown),
 +                    None => shown,
@@ -197,31 +221,6 @@ index ab6bb5d5e4..98e0414dfa 100644
                  let mut lines = Vec::new();
                  // EntityRenderer.extractNameTags: the score shows within the
                  // per-entity below-name distance (10 by default), under the name.
-diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index 1127d25dbb..4aff7b7032 100644
---- a/crates/horizon-client-render/src/hud.rs
-+++ b/crates/horizon-client-render/src/hud.rs
-@@ -1965,7 +1965,10 @@ impl HudAtlas {
-         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
-         // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
-         // textures are).
--        for image in crate::pad_glyph::images().chain(crate::mark_sprite::image()) {
-+        for image in crate::pad_glyph::images()
-+            .chain(crate::mark_sprite::image())
-+            .chain(crate::launcher_mark::image())
-+        {
-             if !images.iter().any(|i| i.0 == image.0) {
-                 images.push(image);
-             }
-@@ -3955,6 +3958,8 @@ impl HudBatch {
-                 sprite,
-                 ..
-             } => {
-+                // A launcher's mark sits on the text like a glyph, not a pixel above it as objects do.
-+                let y = if sprite == crate::launcher_mark::SPRITE { y + 1.0 } else { y };
-                 let dynamic = &atlas.dynamic_sprites;
-                 if !dynamic.is_empty()
-                     && atlas_name.strip_prefix("minecraft:").unwrap_or(atlas_name) == "gui"
 -- 
 2.54.0.windows.1
 

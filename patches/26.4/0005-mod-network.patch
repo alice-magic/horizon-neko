@@ -1,18 +1,22 @@
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index de4c8ece..40c9f9d6 100644
+index 7ef13154..2ff0c1a1 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -12763,6 +12763,7 @@ pub(crate) fn run_with(
-         use mod_api::__private::game::RegistrationContextNew;
-         let context = mod_api::RegistrationContext::new();
-         let inventory: Vec<_> = context.mods().iter().cloned().collect();
+@@ -13349,6 +13349,11 @@ pub(crate) fn run_with(
+     api_values::install_packages(options.mods.native.packages(), &options.mods.selected)?;
+     horizon_client::spans::startup::tick("mods.registration_data");
+     mods::install_registration_data(&vanilla_root)?;
++    {
++        use mod_api::__private::game::RegistrationContextNew;
++        let inventory: Vec<_> = (mod_api::RegistrationContext::new().mods().iter().cloned()).collect();
 +        mod_net::grant(&inventory);
-         crate::entry::initialize_code(&inventory);
-     }
++    }
      horizon_engine_slots::seal().expect("engine registration seals once at startup");
+     mod_phase.advance(mod_api::__private::ModPhase::Registration)?;
+     horizon_client::spans::startup::tick("mods.parts");
 diff --git a/crates/horizon-client/src/game/modding/mod_net.rs b/crates/horizon-client/src/game/modding/mod_net.rs
 new file mode 100644
-index 00000000..fae48018
+index 00000000..38054a67
 --- /dev/null
 +++ b/crates/horizon-client/src/game/modding/mod_net.rs
 @@ -0,0 +1,825 @@

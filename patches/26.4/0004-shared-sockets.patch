@@ -11,10 +11,10 @@ socket instead.
 ---
 
 diff --git a/crates/horizon-client/src/lan/io_pool.rs b/crates/horizon-client/src/lan/io_pool.rs
-index 70ea05a51e..e6ccbd09b1 100644
+index 1d8968b0..ccfea931 100644
 --- a/crates/horizon-client/src/lan/io_pool.rs
 +++ b/crates/horizon-client/src/lan/io_pool.rs
-@@ -720,7 +720,8 @@ impl Conn {
+@@ -765,7 +765,8 @@ impl Conn {
      ) -> Result<Self, ()> {
          let io = match a.socket {
              Socket::Tcp(stream) => {
@@ -25,10 +25,10 @@ index 70ea05a51e..e6ccbd09b1 100644
                      let interest = Interest::READABLE | Interest::WRITABLE;
                      registry.register(&mut stream, Token(i), interest)?;
 diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs
-index 245c8911f2..6a45f09cfe 100644
+index 07ec8e4c..3fd1b376 100644
 --- a/crates/horizon-protocol/src/connection.rs
 +++ b/crates/horizon-protocol/src/connection.rs
-@@ -22,7 +22,9 @@ pub use memory::Pipe;
+@@ -23,7 +23,9 @@ pub use memory::Pipe;
  
  /// What a connection runs over.
  enum Stream {
@@ -39,7 +39,7 @@ index 245c8911f2..6a45f09cfe 100644
      Memory(Pipe),
      /// Given up by [`Connection::detach`]: reads and writes fail.
      Detached,
-@@ -33,7 +35,7 @@ fn detached() -> std::io::Error {
+@@ -34,7 +36,7 @@ fn detached() -> std::io::Error {
  impl Stream {
      fn try_clone(&self) -> std::io::Result<Self> {
          Ok(match self {
@@ -48,7 +48,7 @@ index 245c8911f2..6a45f09cfe 100644
              Self::Memory(p) => Self::Memory(p.try_clone()),
              Self::Detached => Self::Detached,
          })
-@@ -80,7 +82,7 @@ impl Stream {
+@@ -81,7 +83,7 @@ impl Stream {
  impl Read for Stream {
      fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
          match self {
@@ -57,7 +57,7 @@ index 245c8911f2..6a45f09cfe 100644
              Self::Memory(p) => p.read(out),
              Self::Detached => Err(detached()),
          }
-@@ -89,14 +91,14 @@ impl Read for Stream {
+@@ -90,14 +92,14 @@ impl Read for Stream {
  impl Write for Stream {
      fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
          match self {
@@ -74,7 +74,7 @@ index 245c8911f2..6a45f09cfe 100644
              Self::Memory(p) => {
                  let mut total = 0;
                  for buf in bufs {
-@@ -110,7 +112,7 @@ impl Write for Stream {
+@@ -111,7 +113,7 @@ impl Write for Stream {
      }
      fn flush(&mut self) -> std::io::Result<()> {
          match self {
@@ -83,7 +83,7 @@ index 245c8911f2..6a45f09cfe 100644
              Self::Memory(p) => p.flush(),
              Self::Detached => Err(detached()),
          }
-@@ -119,7 +121,8 @@ impl Write for Stream {
+@@ -120,7 +122,8 @@ impl Write for Stream {
  
  /// A connection's stream, given up by [`Connection::detach`].
  pub enum Socket {
@@ -93,7 +93,7 @@ index 245c8911f2..6a45f09cfe 100644
      Memory(Pipe),
  }
  
-@@ -347,7 +350,7 @@ impl Connection {
+@@ -296,7 +299,7 @@ impl Connection {
      }
      pub fn from_stream(stream: TcpStream) -> Result<Self> {
          configure_stream(&stream)?;
@@ -102,7 +102,7 @@ index 245c8911f2..6a45f09cfe 100644
      }
      /// A connection over one end of an in-memory [`Pipe`].
      pub fn local(pipe: Pipe) -> Self {
-@@ -476,7 +479,7 @@ impl Connection {
+@@ -433,7 +436,7 @@ impl Connection {
      pub fn detach(mut self) -> (Socket, ConnReader, ConnWriter) {
          self.writer.stream = Stream::Detached;
          let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
