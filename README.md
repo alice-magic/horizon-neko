@@ -9,6 +9,8 @@ Mojang or Microsoft; neither is this repository affiliated with the Horizon proj
 
 Revision 5 grants the enabled Figura Wasm mod (id `figura`, manifest property `network = true`) HTTP and WebSocket access to public addresses. Install Figura only from a trusted source. Account sign-in is limited to the HTTPS authentication endpoints at `figura.furi.moe`. The local network test switch is disabled in release builds.
 
+Revision 6 backports Horizon's thread CPU-time budget fix to Minecraft 26.3 (upstream commit 5dd059f27b). A descheduled game thread keeps its hook budget, with the existing CPU budget and wall-clock backstop still enforced. Minecraft 26.4 already contains this fix.
+
 The 2026-12-20 upstream archives expired. Rebuilding that version uses the Neko 4 archives with their pinned SHA256SUMS digest.
 
 Launcher environment variables:

@@ -1,0 +1,271 @@
+From 5dd059f27b47b1cea03ff696c4ceb5d7c8e37650 Mon Sep 17 00:00:00 2001
+From: Skye <skyeslav@gmail.com>
+Date: Tue, 22 Dec 2026 00:27:47 +0000
+Subject: [PATCH] fix(mods): count wasm hook budget in thread CPU time (#25446)
+
+Co-authored-by: rdbt <87152661+rdbtCVS@users.noreply.github.com>
+---
+ crates/horizon-mod-wasm/Cargo.toml           |  4 +-
+ crates/horizon-mod-wasm/src/runtime.rs       | 80 +++++++++++++++++++-
+ crates/horizon-mod-wasm/src/runtime_tests.rs | 50 +++++++++++-
+ docs/modding/src/how-to/wasm-mods.md         |  7 +-
+ 4 files changed, 133 insertions(+), 8 deletions(-)
+
+diff --git a/crates/horizon-mod-wasm/Cargo.toml b/crates/horizon-mod-wasm/Cargo.toml
+index e686125ad0..3c62482c2b 100644
+--- a/crates/horizon-mod-wasm/Cargo.toml
++++ b/crates/horizon-mod-wasm/Cargo.toml
+@@ -11,6 +11,7 @@ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-core = { path = "../horizon-core" }
+ horizon-java-properties = { path = "../horizon-java-properties" }
+ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
++horizon-threads = { path = "../horizon-threads" }
+ mod_api = { package = "horizon-mod-api", path = "../horizon-mod-api" }
+ horizon-mod-package = { path = "../horizon-mod-package", default-features = false }
+ log = "0.4"
+@@ -23,7 +24,7 @@ wasmtime = { version = "50", default-features = false, features = ["anyhow", "cr
+ horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }
+ 
+ [target.'cfg(unix)'.dependencies]
+-rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs"] }
++rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs", "time"] }
+ 
+ [target.'cfg(windows)'.dependencies]
+ mod-render = { package = "horizon-mod-render", path = "../horizon-mod-render", optional = true }
+@@ -31,7 +32,6 @@ windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_Fil
+ 
+ [dev-dependencies]
+ horizon-world = { path = "../horizon-world" }
+-horizon-threads = { path = "../horizon-threads" }
+ tempfile = "3.27.0"
+ libc = "0.2"
+ horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index b9aeb9a04d..1df516aecd 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -173,6 +173,8 @@ pub(crate) struct State {
+     path: Vec<(Arc<str>, u32)>,
+     refusals: std::collections::HashSet<String>,
+     epoch_budget: u64,
++    call_cpu_start: Option<std::time::Duration>,
++    call_wall_start: Option<std::time::Instant>,
+     group: usize,
+     lending: Arc<AtomicUsize>,
+ }
+@@ -195,6 +197,8 @@ impl State {
+             path: Vec::with_capacity(64),
+             refusals: Default::default(),
+             epoch_budget: 0,
++            call_cpu_start: None,
++            call_wall_start: None,
+             group: 0,
+             lending: Arc::default(),
+         }
+@@ -495,6 +499,44 @@ thread_local! {
+ /// A test's budget for non-load calls in this process, in epoch ticks (about 1 ms each); 0 keeps
+ /// a hook's 100. Process-wide: the calls it covers run on the game's own threads.
+ pub(crate) static CALL_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++const WALL_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(5);
++fn thread_cpu() -> Option<std::time::Duration> {
++    #[cfg(unix)]
++    {
++        let ts = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
++        Some(std::time::Duration::new(
++            ts.tv_sec.max(0) as u64,
++            ts.tv_nsec.max(0) as u32,
++        ))
++    }
++    #[cfg(windows)]
++    {
++        horizon_threads::thread_cpu()
++    }
++    #[cfg(not(any(unix, windows)))]
++    {
++        None
++    }
++}
++/// Whether a call past its epoch deadline may continue: hook budgets count
++/// thread CPU time, so a descheduled thread does not spend its budget, with a
++/// wall-clock backstop that interrupts at the next guest epoch check after a
++/// host call returns; it cannot end a synchronous host call while it is blocked.
++/// Load budgets and platforms without a thread CPU clock keep wall-time semantics.
++fn deadline_continue(
++    budget: u64,
++    cpu: Option<std::time::Duration>,
++    wall: std::time::Duration,
++) -> bool {
++    let budget_ms = std::time::Duration::from_millis(budget);
++    if budget == horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS {
++        return wall < budget_ms;
++    }
++    match cpu {
++        Some(cpu) => cpu < budget_ms && wall < budget_ms.max(WALL_BACKSTOP),
++        None => wall < budget_ms,
++    }
++}
+ fn note(reason: String) {
+     LAST_REFUSAL.with(|last| *last.borrow_mut() = Some(reason));
+ }
+@@ -508,9 +550,15 @@ pub(crate) fn take_refusal() -> String {
+ fn fault_reason(error: &wasmtime::Error, budget: u64, limits: &mut Limits) -> String {
+     let reason = match error.downcast_ref::<wasmtime::Trap>() {
+         Some(wasmtime::Trap::Interrupt) => {
+-            format!(
+-                "epoch deadline: the call ran past its budget of {budget} ticks (about {budget} ms)"
+-            )
++            if budget == horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS {
++                format!(
++                    "epoch deadline: the call ran past its load budget of {budget} ms of wall time"
++                )
++            } else {
++                format!(
++                    "epoch deadline: the call ran past its budget of {budget} ms of thread CPU time or the wall-clock backstop"
++                )
++            }
+         }
+         Some(trap) => format!("{trap}"),
+         None => format!("fault: {error:#}"),
+@@ -1149,6 +1197,25 @@ impl WasmMod {
+         let mut store = Store::new(engine, State::new(limits));
+         store.limiter(|state| &mut state.limits);
+         store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++        store.data_mut().epoch_budget = horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS;
++        store.data_mut().call_cpu_start = thread_cpu();
++        store.data_mut().call_wall_start = Some(std::time::Instant::now());
++        store.epoch_deadline_callback(|state| {
++            let budget = state.data().epoch_budget;
++            let Some(wall_start) = state.data().call_wall_start else {
++                return Ok(wasmtime::UpdateDeadline::Interrupt);
++            };
++            let cpu = match (state.data().call_cpu_start, thread_cpu()) {
++                (Some(start), Some(now)) => Some(now.saturating_sub(start)),
++                _ => None,
++            };
++            let in_budget = deadline_continue(budget, cpu, wall_start.elapsed());
++            Ok(if in_budget {
++                wasmtime::UpdateDeadline::Continue(1)
++            } else {
++                wasmtime::UpdateDeadline::Interrupt
++            })
++        });
+         let mut epoch_guard = None;
+         // Each API call is its own import, linked by name: what the group imports, and the
+         // first import this game changed or doesn't have.
+@@ -1158,6 +1225,9 @@ impl WasmMod {
+             // Compilation is not guest execution. Arm before instantiation so even
+             // an import-less group's constructors run under the load deadline.
+             store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++            store.data_mut().epoch_budget = horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS;
++            store.data_mut().call_cpu_start = thread_cpu();
++            store.data_mut().call_wall_start = Some(std::time::Instant::now());
+             epoch_guard = Some(EPOCH_TICKER.enter());
+         };
+         let resolve = |store: &mut Store<State>, module: &str, name: &str| {
+@@ -1449,6 +1519,10 @@ impl WasmMod {
+                 };
+                 store.set_epoch_deadline(budget);
+                 store.data_mut().epoch_budget = budget;
++                if top {
++                    store.data_mut().call_cpu_start = thread_cpu();
++                    store.data_mut().call_wall_start = Some(Instant::now());
++                }
+                 store.as_context_mut()
+             }
+         };
+diff --git a/crates/horizon-mod-wasm/src/runtime_tests.rs b/crates/horizon-mod-wasm/src/runtime_tests.rs
+index d7b66fb761..1182f66942 100644
+--- a/crates/horizon-mod-wasm/src/runtime_tests.rs
++++ b/crates/horizon-mod-wasm/src/runtime_tests.rs
+@@ -1058,6 +1058,21 @@ fn nested_load_calls_do_not_extend_the_outer_deadline() {
+         let entered = Cell::new(false);
+         let mut random = Random(|| {
+             entered.set(true);
++            // Busy-spinning exhausts the outer thread CPU budget so a nested Load cannot replenish it.
++            let cpu_start = thread_cpu();
++            let spin_cap = Instant::now() + Duration::from_secs(4);
++            while Instant::now() < spin_cap {
++                let exhausted = matches!(
++                    cpu_start,
++                    Some(start)
++                        if thread_cpu()
++                            .is_some_and(|now| now.saturating_sub(start) >= Duration::from_millis(150))
++                );
++                if exhausted {
++                    break;
++                }
++                std::hint::spin_loop();
++            }
+             for _ in 0..1000 {
+                 epoch.increment_epoch();
+             }
+@@ -2069,7 +2084,7 @@ fn a_guest_call_that_answers_nothing_names_why() {
+             100,
+             &mut Limits::new("a+b".into(), 64)
+         ),
+-        "epoch deadline: the call ran past its budget of 100 ticks (about 100 ms)"
++        "epoch deadline: the call ran past its budget of 100 ms of thread CPU time or the wall-clock backstop"
+     );
+     assert_eq!(
+         fault_reason(
+@@ -2471,6 +2486,39 @@ fn epoch_ticker_parks_while_idle_and_interrupts_active_guest_calls() {
+     });
+ }
+ 
++#[test]
++fn hook_budget_counts_cpu_time_not_wall_time() {
++    // A descheduled or sleeping hook: wall time far past the 100 ms budget,
++    // almost no CPU spent, so the group is not stopped.
++    assert!(deadline_continue(
++        100,
++        Some(Duration::from_millis(2)),
++        Duration::from_millis(850)
++    ));
++    // A genuinely looping hook spends its CPU budget and traps.
++    assert!(!deadline_continue(
++        100,
++        Some(Duration::from_millis(100)),
++        Duration::from_millis(100)
++    ));
++    // The wall-clock backstop interrupts at the next guest epoch check after a host call returns;
++    // it cannot end a synchronous host call while it is blocked.
++    assert!(!deadline_continue(
++        100,
++        Some(Duration::ZERO),
++        Duration::from_secs(5)
++    ));
++    // Without a thread CPU clock, wall time decides as before.
++    assert!(!deadline_continue(100, None, Duration::from_millis(100)));
++    assert!(deadline_continue(100, None, Duration::from_millis(50)));
++    // Load budgets keep wall-time semantics.
++    assert!(!deadline_continue(
++        horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS,
++        Some(Duration::ZERO),
++        Duration::from_millis(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS)
++    ));
++}
++
+ #[test]
+ #[ignore = "daily"]
+ fn looping_constructor_of_an_import_less_group_hits_the_load_deadline() {
+diff --git a/docs/modding/src/how-to/wasm-mods.md b/docs/modding/src/how-to/wasm-mods.md
+index a5315dce6a..176fb539bd 100644
+--- a/docs/modding/src/how-to/wasm-mods.md
++++ b/docs/modding/src/how-to/wasm-mods.md
+@@ -260,8 +260,11 @@ Each dependency group uses shared memory and one copy of the standard library; i
+ core wasm shared modules, not components. A layout mismatch or an unresolved dependency is refused
+ and named on the Mods page.
+ 
+-The game limits execution time, memory and table usage. A trap or limit hit disables the affected
+-group. APIs marked `Not on wasm` in their Rust documentation cannot be used by wasm mods.
++The game limits execution time, memory and table usage. A hook call's time budget counts the
++thread's CPU time, not wall time, so a thread the OS leaves unscheduled does not spend the
++budget; a wall-clock backstop interrupts at the next guest epoch check after a host call returns
++and cannot end a synchronous host call while it is blocked. A trap or limit hit
++disables the affected group. APIs marked `Not on wasm` in their Rust documentation cannot be used by wasm mods.
+ 
+ ### Memory
+ 
+-- 
+2.54.0.windows.1
+
