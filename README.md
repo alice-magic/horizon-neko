@@ -66,8 +66,8 @@ Windows (cmd):
 
 Options: `--ref <commit>` (a full commit of horizon-rust/horizon), `--dir <path>`,
 `--target <Rust target triple>`. The build needs git, curl and rustup; the script installs
-the Rust toolchain Horizon pins. On Linux, install the ALSA and udev headers
-(`libasound2-dev libudev-dev`) first.
+the Rust toolchain Horizon pins. On Linux, first install
+`libasound2-dev libudev-dev cmake libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev`.
 
 ## Patch sets
 

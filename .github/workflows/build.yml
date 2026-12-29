@@ -109,9 +109,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: ALSA and udev headers
+      - name: Linux audio, input and SDL3 build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+        # The same packages as in Horizon's own game-build.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
       - name: Patch and build horizon-client
         env:
           GH_TOKEN: ${{ github.token }}
