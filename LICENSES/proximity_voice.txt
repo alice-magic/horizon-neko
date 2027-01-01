@@ -1,0 +1,104 @@
+The game in this archive has the voice chat mod Proximity Voice built in. Its notice, and that of
+the Opus codec it uses, follow. Its source is patches/26.4/0006-voice-chat.patch in
+https://github.com/alice-magic/horizon-neko; the texts of the LGPL and the GPL, version 3, are in
+LICENSE and LICENSES/GPL-3.0.txt.
+
+-------------------------------------------------------------------------------
+Proximity Voice
+Copyright (C) 2026 valkdz
+Source: https://github.com/valkdzx/plasmo-voice
+
+This mod is an unofficial port of the client of Plasmo Voice to Horizon. It is not made,
+endorsed or supported by the Plasmo Voice authors; report its bugs here, not to them.
+
+Licensed under the GNU Lesser General Public License, version 3 only (LICENSE), which
+supplements the GNU General Public License, version 3 (COPYING). Parts are under other
+licences, listed below.
+
+-------------------------------------------------------------------------------
+Changed for Neko Launcher's build of Horizon, 1 January 2027
+  https://github.com/alice-magic/horizon-neko
+  From version 0.5.4 (proximity_voice-0.5.4.hmod, SHA-256
+  586df19eceaf5856a7d4bb4be668807e2d7c9562f79139bdf767ce66464d93e8): built into the game
+  (horizon-mod.toml, src/lib.rs, Cargo.toml), the keys' names are in src/voice.rs instead of
+  language files, and turning voice chat off closes the microphone; so that what follows is
+  heard, voice packets are numbered from the clock on (src/engine/src/engine.rs).
+  The rest is unchanged.
+
+-------------------------------------------------------------------------------
+Plasmo Voice
+  https://github.com/plasmoapp/plasmo-voice
+  Copyright (C) plasmoapp (Apehum and contributors)
+  Licence: LGPL-3.0-only
+
+  Taken from it: the client's design and behaviour, followed from its source
+  (the Plasmo Voice 2.x protocol, the activation, source line and distance logic,
+  the settings screen's layout), and its icons (src/engine/src/icons.rs, generated
+  from Plasmo Voice's PNGs by tools/icons.py). Port base: Plasmo Voice 2.x.
+
+-------------------------------------------------------------------------------
+rusty-opus 1.0.2 (src/engine/src/opus/)
+  https://crates.io/crates/rusty-opus
+  Copyright 2026 restsend.com
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+  Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
+  Erik de Castro Lopo, Mozilla, Amazon
+  Licence: BSD-3-Clause; the full notice is at the end of this file.
+  Vendored with only its module paths changed and its research/profiling builds removed.
+
+-------------------------------------------------------------------------------
+Horizon (src/engine/src/rsa.rs)
+  https://github.com/horizon-rust/horizon
+  Licence: LGPL-3.0-or-later, used here under LGPL-3.0-only.
+  Taken from it: horizon-protocol/src/rsa.rs, cut down to key generation, the public
+  key's DER and PKCS#1 v1.5 decryption.
+
+-------------------------------------------------------------------------------
+Opus (rusty-opus)
+
+Copyright 2026 restsend.com
+
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/

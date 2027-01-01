@@ -1,8 +1,8 @@
-diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 7ef13154..2ff0c1a1 100644
---- a/crates/horizon-client/src/game.rs
-+++ b/crates/horizon-client/src/game.rs
-@@ -13349,6 +13349,11 @@ pub(crate) fn run_with(
+diff --git a/crates/horizon-client/src/game/loop_split/game_init.rs b/crates/horizon-client/src/game/loop_split/game_init.rs
+index 2f8dd4b1ca..41ad5ee0e6 100644
+--- a/crates/horizon-client/src/game/loop_split/game_init.rs
++++ b/crates/horizon-client/src/game/loop_split/game_init.rs
+@@ -1010,6 +1010,11 @@ pub(crate) fn run_with(
      api_values::install_packages(options.mods.native.packages(), &options.mods.selected)?;
      horizon_client::spans::startup::tick("mods.registration_data");
      mods::install_registration_data(&vanilla_root)?;
@@ -16,7 +16,7 @@ index 7ef13154..2ff0c1a1 100644
      horizon_client::spans::startup::tick("mods.parts");
 diff --git a/crates/horizon-client/src/game/modding/mod_net.rs b/crates/horizon-client/src/game/modding/mod_net.rs
 new file mode 100644
-index 00000000..38054a67
+index 0000000000..38054a67ad
 --- /dev/null
 +++ b/crates/horizon-client/src/game/modding/mod_net.rs
 @@ -0,0 +1,825 @@
@@ -846,7 +846,7 @@ index 00000000..38054a67
 +    }
 +}
 diff --git a/crates/horizon-client/src/game/modding/native_resources.rs b/crates/horizon-client/src/game/modding/native_resources.rs
-index 9b776e02..937b58a8 100644
+index 9b776e0220..937b58a8b2 100644
 --- a/crates/horizon-client/src/game/modding/native_resources.rs
 +++ b/crates/horizon-client/src/game/modding/native_resources.rs
 @@ -54,6 +54,9 @@ impl Game<'_> {
@@ -860,10 +860,10 @@ index 9b776e02..937b58a8 100644
          let name = format!("{top}/{}/{}", identifier.namespace(), identifier.path());
          read_winning_resource(&sources, &name, mod_api::MAX_RESOURCE_BYTES)
 diff --git a/crates/horizon-client/src/game/modding/native_websocket.rs b/crates/horizon-client/src/game/modding/native_websocket.rs
-index 9feffd36..c0df52b4 100644
+index 796047a2f7..09357daa2e 100644
 --- a/crates/horizon-client/src/game/modding/native_websocket.rs
 +++ b/crates/horizon-client/src/game/modding/native_websocket.rs
-@@ -852,6 +852,12 @@ impl Game<'_> {
+@@ -865,6 +865,12 @@ impl Game<'_> {
          socket: WebSocketTicket,
          message: &WebSocketMessage,
      ) -> Result<(), WebSocketError> {

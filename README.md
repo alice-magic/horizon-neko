@@ -49,6 +49,19 @@ There is no copy on disk, but the mods are in the game's memory: whoever can rea
 can read them. On Windows a launcher can restrict access to the process against that. The game
 still joins servers then; agent control and Play with Friends do not work.
 
+### Voice chat
+
+The game has [Proximity Voice](https://playhorizon.dev/mods/proximity_voice) 0.5.4 built in, a
+voice chat client for servers with Plasmo Voice 2.x: it is a native mod, and Neko Launcher takes
+none. It is only there when the folder the game is started in holds a file named
+`proximity-voice.txt`, whatever is in it. Without that file nothing changes. With it,
+`mod.proximity_voice:false` in `horizon-mods.txt` turns the mod off again.
+
+The game opens the microphone when it joins a server with voice chat, and sends sound only while
+the player holds the talk key (Left Alt). In the voice menu (V) they can choose to be heard
+whenever they speak, or from one press of the key to the next. Turning voice chat off closes the
+microphone.
+
 ## Build it yourself
 
 Linux and macOS, or Git Bash on Windows:
@@ -107,5 +120,8 @@ none does, it opens an issue named after that nightly and builds nothing.
 
 Horizon is licensed under the [GNU LGPL, version 3 or later](LICENSE) (with the
 [GNU GPL, version 3](LICENSES/GPL-3.0.txt) it builds on); so are the patches and the
-builds made from them. The complete source of each build is the Horizon commit its
-release names plus the patches in this repository at the release's commit.
+builds made from them, but for the voice chat (`0006-voice-chat.patch`): that is under the LGPL,
+version 3 only, with parts under the BSD 3-Clause license
+([notice](LICENSES/proximity_voice.txt), also in each archive). The complete source of each
+build is the Horizon commit its release names plus the patches in this repository at the
+release's commit.

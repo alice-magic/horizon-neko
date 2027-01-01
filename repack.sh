@@ -4,11 +4,13 @@
 # Download Horizon's nightly archives for <upstream tag> (nightly-<date>-<commit>),
 # check them against Horizon's signed SHA256SUMS, and write each one to <out dir>
 # with horizon-client replaced by the patched build found in
-# <clients dir>/client-<archive>/. Also writes <out dir>/CLIENT_SHA256, the hash of
-# the client inside each archive, and <out dir>/SHA256SUMS of all of them.
+# <clients dir>/client-<archive>/ and the built-in voice chat's notice added. Also
+# writes <out dir>/CLIENT_SHA256, the hash of the client inside each archive, and
+# <out dir>/SHA256SUMS of all of them.
 set -euo pipefail
 
 upstream="$1"
+here="$(cd "$(dirname "$0")" && pwd)"
 clients="$(cd "$2" && pwd)"
 for asset in horizon-windows-x64.zip horizon-linux-x86_64.tar.gz horizon-macos-arm64.zip; do
   [[ -d "$clients/client-$asset" ]] || { echo "no client was built for $asset" >&2; exit 1; }
@@ -76,6 +78,11 @@ for folder in "$clients"/client-*; do
     || { echo "$asset: no $top/${client##*/}" >&2; exit 1; }
   cp "$client" "unpacked/$top/${client##*/}"
   chmod 755 "unpacked/$top/${client##*/}"
+  # The 26.3 game has no voice chat.
+  if [[ "$upstream" != nightly-2026-12-20-c666da0 ]]; then
+    mkdir -p "unpacked/$top/LICENSES"
+    cp "$here/LICENSES/proximity_voice.txt" "unpacked/$top/LICENSES/"
+  fi
   rm -f "$out/$asset"
   case "$asset" in
     *.zip) (cd unpacked && zip -qry -X "$out/$asset" "$top") ;;

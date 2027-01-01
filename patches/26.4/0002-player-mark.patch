@@ -1,18 +1,8 @@
-From 8b5bab4cd06c495f11cf04d126680e1781b02c87 Mon Sep 17 00:00:00 2001
-From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
-Date: Sat, 19 Dec 2026 04:47:58 +0700
-Subject: [PATCH] feat: a launcher's mark before chosen players' names
-
-HORIZON_PLAYER_MARK_ICON (a PNG, at most 64x64) and HORIZON_PLAYER_MARK_LIST (a file of player UUIDs, reread when it changes) put the icon before those players in the tab list and on name tags, as an inline atlas sprite.
-
-Co-Authored-By: Rina <rina@furimoe.com>
----
-
-diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index 970108ca..3205321a 100644
---- a/crates/horizon-client-render/src/hud.rs
-+++ b/crates/horizon-client-render/src/hud.rs
-@@ -2039,7 +2039,10 @@ impl HudAtlas {
+diff --git a/crates/horizon-client-render/src/hud/atlas.rs b/crates/horizon-client-render/src/hud/atlas.rs
+index 1a56a7fec5..ab1f03f003 100644
+--- a/crates/horizon-client-render/src/hud/atlas.rs
++++ b/crates/horizon-client-render/src/hud/atlas.rs
+@@ -1483,7 +1483,10 @@ impl HudAtlas {
          images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
          // The controller's art, unless a pack brought its own (walked above, as a mod's GUI
          // textures are).
@@ -24,7 +14,11 @@ index 970108ca..3205321a 100644
              if !images.iter().any(|i| i.0 == image.0) {
                  images.push(image);
              }
-@@ -4156,6 +4159,8 @@ impl HudBatch {
+diff --git a/crates/horizon-client-render/src/hud/text.rs b/crates/horizon-client-render/src/hud/text.rs
+index 44c4fb8ba7..5744061546 100644
+--- a/crates/horizon-client-render/src/hud/text.rs
++++ b/crates/horizon-client-render/src/hud/text.rs
+@@ -507,6 +507,8 @@ impl HudBatch {
                  sprite,
                  ..
              } => {
@@ -35,7 +29,7 @@ index 970108ca..3205321a 100644
                      && atlas_name.strip_prefix("minecraft:").unwrap_or(atlas_name) == "gui"
 diff --git a/crates/horizon-client-render/src/launcher_mark.rs b/crates/horizon-client-render/src/launcher_mark.rs
 new file mode 100644
-index 00000000..4e3d5c66
+index 0000000000..4e3d5c6664
 --- /dev/null
 +++ b/crates/horizon-client-render/src/launcher_mark.rs
 @@ -0,0 +1,121 @@
@@ -161,22 +155,22 @@ index 00000000..4e3d5c66
 +    }
 +}
 diff --git a/crates/horizon-client-render/src/lib.rs b/crates/horizon-client-render/src/lib.rs
-index 5a6f3441..3ea8520a 100644
+index 6ec85d3d19..07910460af 100644
 --- a/crates/horizon-client-render/src/lib.rs
 +++ b/crates/horizon-client-render/src/lib.rs
-@@ -85,6 +85,7 @@ pub mod level_loading;
+@@ -83,6 +83,7 @@ pub mod level_loading;
  pub mod light;
  pub mod lod;
  pub mod logging;
 +pub mod launcher_mark;
+ pub mod low_latency;
  pub mod mark_sprite;
  pub mod menu_blur;
- pub mod menu_style;
 diff --git a/crates/horizon-client-render/src/tab_list.rs b/crates/horizon-client-render/src/tab_list.rs
-index 17bfe6b4..054dc8b6 100644
+index 438afdfe71..ed82815304 100644
 --- a/crates/horizon-client-render/src/tab_list.rs
 +++ b/crates/horizon-client-render/src/tab_list.rs
-@@ -422,7 +422,7 @@ struct LayoutCache {
+@@ -541,7 +541,7 @@ struct LayoutCache {
      language: Option<std::sync::Arc<crate::lang::Language>>,
      dimensions: (i32, bool, u32, u64),
      latency: (i32, bool),
@@ -185,7 +179,7 @@ index 17bfe6b4..054dc8b6 100644
      replaced: Option<TabTexts>,
      /// Shared with the caller: a cache hit hands this out instead of
      /// deep-cloning every draw (each styled text span allocates) per frame.
-@@ -497,7 +497,11 @@ impl TabList {
+@@ -620,7 +620,11 @@ impl TabList {
          );
          let language = crate::lang::current();
          let dimensions = (i.screen_width, i.online_mode, i.background, font.epoch());
@@ -197,8 +191,8 @@ index 17bfe6b4..054dc8b6 100644
 +            .collect();
          let valid = self.cache.as_ref().is_some_and(|c| {
              c.players == i.players
-                 && c.board == *i.board
-@@ -624,6 +628,7 @@ impl TabList {
+                 && c.objective.as_ref() == i.objective
+@@ -747,6 +751,7 @@ impl TabList {
          let mut max_score = 0;
          let mut entries = Vec::with_capacity(players.len());
          for (p, (name, number)) in players.iter().zip(texts.rows) {
@@ -206,21 +200,31 @@ index 17bfe6b4..054dc8b6 100644
              max_name = max_name.max(width(&name));
              let mut entry = Entry {
                  name,
-diff --git a/crates/horizon-client/src/game/interface/names.rs b/crates/horizon-client/src/game/interface/names.rs
-index db5d9dda..5d09e2ef 100644
---- a/crates/horizon-client/src/game/interface/names.rs
-+++ b/crates/horizon-client/src/game/interface/names.rs
-@@ -436,6 +436,10 @@ impl Game<'_> {
-                     shown = self.player_text(&name, uuid);
-                 }
-                 let shown = resolve_tag_text(text.map(Text::untrusted).unwrap_or(shown));
-+                let shown = match self.remote_player_uuid(m.id).filter(|_| player) {
-+                    Some(uuid) => horizon_client_render::launcher_mark::decorate(uuid, shown),
-+                    None => shown,
-+                };
-                 let mut lines = Vec::new();
-                 // EntityRenderer.extractNameTags: the score shows within the
-                 // per-entity below-name distance (10 by default), under the name.
--- 
-2.54.0.windows.1
-
+diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
+index 5f89732e9e..d14ec3c882 100644
+--- a/crates/horizon-client/src/client_lib.rs
++++ b/crates/horizon-client/src/client_lib.rs
+@@ -49,7 +49,7 @@ pub use horizon_client_render::{
+     datapack, distant_decorations, dynamic_light, dynamic_resolution, effects, environment, extras,
+     fast_hash, fluid_models, fluid_render, fog, font, gfx, ghost_blocks, graphics, graphics_style,
+     hdr_calibration, hud, hud_kit, hud_layout, hud_overlays, inventory_effects, java_text,
+-    jigsaw_block, json_folder, level_loading, light, lod, logging, mark_sprite, menu_blur,
++    jigsaw_block, json_folder, launcher_mark, level_loading, light, lod, logging, mark_sprite, menu_blur,
+     menu_style, mesher, minimap, mipmap, mod_browser, mod_chunk_tickets, mod_list, mod_pipelines,
+     model_library, models, monitor, native_emissive, options_file, options_fixes, overlay,
+     pack_browser, pack_hooks, pack_palette, pack_screen, packs, pad_cursor, pad_glyph, par,
+diff --git a/crates/horizon-gameplay/src/names.rs b/crates/horizon-gameplay/src/names.rs
+index b15bcd7dfb..2a24d1d954 100644
+--- a/crates/horizon-gameplay/src/names.rs
++++ b/crates/horizon-gameplay/src/names.rs
+@@ -524,6 +524,10 @@ pub fn collect_name_tags<H: NamesHost + ?Sized>(
+                 shown = h.player_text(&name, uuid);
+             }
+             let shown = resolve_tag_text(text.map(Text::untrusted).unwrap_or(shown));
++            let shown = match h.remote_player_uuid(m.id).filter(|_| player) {
++                Some(uuid) => horizon_client::launcher_mark::decorate(uuid, shown),
++                None => shown,
++            };
+             let mut lines = Vec::new();
+             let mut lift = 0.0;
+             if m.species() == Species::Mannequin {

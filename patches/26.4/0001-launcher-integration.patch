@@ -1,16 +1,8 @@
-From d3daa304ac99567e1fed0557f03e1b74eb6634c3 Mon Sep 17 00:00:00 2001
-From: Aomsin <59776731+aomkoyo@users.noreply.github.com>
-Date: Sat, 19 Dec 2026 04:47:57 +0700
-Subject: [PATCH] feat: launcher integration (window title, client brand, debug
- label, join notify)
-
----
-
 diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
-index b1d9431d..40a8e868 100644
+index e6627d2b2d..5f89732e9e 100644
 --- a/crates/horizon-client/src/client_lib.rs
 +++ b/crates/horizon-client/src/client_lib.rs
-@@ -149,6 +149,7 @@ pub mod music;
+@@ -157,6 +157,7 @@ pub mod music;
  pub mod native_client_hooks;
  pub mod native_stack_hooks;
  pub mod neoforge_mob_maps;
@@ -19,7 +11,7 @@ index b1d9431d..40a8e868 100644
  pub mod nether_portal;
  pub mod no_resources;
 diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
-index 870f5173..c8cf9b57 100644
+index 127e7902d1..6c16418e95 100644
 --- a/crates/horizon-client/src/game/interface/debug_lines.rs
 +++ b/crates/horizon-client/src/game/interface/debug_lines.rs
 @@ -109,8 +109,10 @@ impl Game<'_> {
@@ -36,10 +28,10 @@ index 870f5173..c8cf9b57 100644
                  "gpu_utilization" => overlay::gpu_utilization(d, self.gpu_utilization.percent()),
                  "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 212952ad..d18ac6a5 100644
+index 4c625a583b..22f82f6ec4 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
-@@ -157,8 +157,10 @@ fn create_window(
+@@ -171,8 +171,10 @@ fn create_window(
      fullscreen: bool,
      offscreen: bool,
  ) -> Result<Arc<Window>> {
@@ -53,7 +45,7 @@ index 212952ad..d18ac6a5 100644
      #[cfg(target_os = "linux")]
      let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
 diff --git a/crates/horizon-client/src/game/runtime/native_window_icon.rs b/crates/horizon-client/src/game/runtime/native_window_icon.rs
-index 61b7e6d8..0472790a 100644
+index 61b7e6d83a..0472790a11 100644
 --- a/crates/horizon-client/src/game/runtime/native_window_icon.rs
 +++ b/crates/horizon-client/src/game/runtime/native_window_icon.rs
 @@ -46,9 +46,12 @@ impl Game<'_> {
@@ -71,7 +63,7 @@ index 61b7e6d8..0472790a 100644
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
 diff --git a/crates/horizon-client/src/game/runtime/split/windows.rs b/crates/horizon-client/src/game/runtime/split/windows.rs
-index 47a6a704..8ceada00 100644
+index 47a6a7048d..8ceada003e 100644
 --- a/crates/horizon-client/src/game/runtime/split/windows.rs
 +++ b/crates/horizon-client/src/game/runtime/split/windows.rs
 @@ -554,7 +554,7 @@ impl<'a> Split<'a> {
@@ -94,7 +86,7 @@ index 47a6a704..8ceada00 100644
              let made = event_loop
 diff --git a/crates/horizon-client/src/launcher_env.rs b/crates/horizon-client/src/launcher_env.rs
 new file mode 100644
-index 00000000..4464bbf2
+index 0000000000..4464bbf2b4
 --- /dev/null
 +++ b/crates/horizon-client/src/launcher_env.rs
 @@ -0,0 +1,58 @@
@@ -157,10 +149,38 @@ index 00000000..4464bbf2
 +    }
 +}
 diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
-index 543644d2..86c9a9d2 100644
+index dc901e8b2b..94d69ee148 100644
 --- a/crates/horizon-client/src/net.rs
 +++ b/crates/horizon-client/src/net.rs
-@@ -1478,7 +1478,10 @@ fn join_server_waiting(
+@@ -1104,7 +1104,7 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>)
+ /// `ClientBrandRetriever.getClientModName`: vanilla's default client brand.
+ fn brand() -> Vec<u8> {
+     let mut w = horizon_protocol::buf::Writer::new();
+-    w.string("vanilla");
++    w.string(crate::launcher_env::client_brand());
+     w.data
+ }
+ 
+diff --git a/crates/horizon-client/src/net/early_join.rs b/crates/horizon-client/src/net/early_join.rs
+index 3bcb80fce9..962954debb 100644
+--- a/crates/horizon-client/src/net/early_join.rs
++++ b/crates/horizon-client/src/net/early_join.rs
+@@ -23,7 +23,9 @@ impl EarlyJoin {
+     /// Join the server whose key was `key`.
+     pub(super) fn start(key: Vec<u8>, account: &AuthSession) -> Option<Self> {
+         let account = account.clone();
+-        Self::start_with(key, move |hash| crate::auth::join_server(&account, hash))
++        Self::start_with(key, move |hash| {
++            crate::auth::join_server(&account, hash).inspect(|_| crate::launcher_env::joined(hash))
++        })
+     }
+ 
+     fn start_with(
+diff --git a/crates/horizon-client/src/net/login_flow.rs b/crates/horizon-client/src/net/login_flow.rs
+index 28bea99817..31cdc5c4e4 100644
+--- a/crates/horizon-client/src/net/login_flow.rs
++++ b/crates/horizon-client/src/net/login_flow.rs
+@@ -184,7 +184,10 @@ pub(super) fn join_server_waiting(
              return Err(aborted(lang));
          }
          match crate::auth::join_server(account, hash) {
@@ -172,15 +192,3 @@ index 543644d2..86c9a9d2 100644
              Err(error) => {
                  let retry_after = error.retry_after();
                  if matches!(error, crate::auth::JoinError::RateLimited { .. })
-@@ -3259,7 +3262,7 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>)
- /// `ClientBrandRetriever.getClientModName`: vanilla's default client brand.
- fn brand() -> Vec<u8> {
-     let mut w = horizon_protocol::buf::Writer::new();
--    w.string("vanilla");
-+    w.string(crate::launcher_env::client_brand());
-     w.data
- }
- 
--- 
-2.54.0.windows.1
-
