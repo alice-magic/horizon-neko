@@ -23,6 +23,11 @@ Changed for Neko Launcher's build of Horizon, 1 January 2027
   (horizon-mod.toml, src/lib.rs, Cargo.toml), the keys' names are in src/voice.rs instead of
   language files, and turning voice chat off closes the microphone; so that what follows is
   heard, voice packets are numbered from the clock on (src/engine/src/engine.rs).
+  Who hears a voice is as in Plasmo Voice: an activation speaks with its own key until the
+  player chooses otherwise, "As proximity" follows proximity's key too, and one that isn't
+  transitive keeps the voice only from lighter ones of its kind (src/engine/src/engine.rs).
+  The game goes on while the system opens or lists audio devices (src/engine/src/audio.rs,
+  src/voice.rs), and /vc menu opens the menu (src/voice.rs).
   The rest is unchanged.
 
 -------------------------------------------------------------------------------

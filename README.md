@@ -62,6 +62,10 @@ the player holds the talk key (Left Alt). In the voice menu (V) they can choose 
 whenever they speak, or from one press of the key to the next. Turning voice chat off closes the
 microphone.
 
+Add-ons of Plasmo Voice on the server or its proxy, such as groups and broadcast, each have their
+own key and choices in that menu. None of these keys is set at first: nothing the player says goes
+there until they set one, or choose "As proximity" or "Voice".
+
 ## Build it yourself
 
 Linux and macOS, or Git Bash on Windows:

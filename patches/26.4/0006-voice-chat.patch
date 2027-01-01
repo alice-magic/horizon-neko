@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 38b51b500e..f452bccd63 100644
+index 5109c045b2..b88536cbe3 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3381,6 +3381,7 @@ dependencies = [
@@ -10,7 +10,7 @@ index 38b51b500e..f452bccd63 100644
   "winresource",
  ]
  
-@@ -4666,6 +4667,15 @@ dependencies = [
+@@ -4667,6 +4668,15 @@ dependencies = [
   "windows-sys 0.61.2",
  ]
  
@@ -26,7 +26,7 @@ index 38b51b500e..f452bccd63 100644
  [[package]]
  name = "moka"
  version = "0.12.16"
-@@ -6017,6 +6027,15 @@ dependencies = [
+@@ -6018,6 +6028,15 @@ dependencies = [
   "thiserror 2.0.21",
  ]
  
@@ -963,10 +963,10 @@ index 0000000000..0a041280bd
 +Library.
 diff --git a/extras/mods/proximity_voice/NOTICE b/extras/mods/proximity_voice/NOTICE
 new file mode 100644
-index 0000000000..df0a504fca
+index 0000000000..179b4e281a
 --- /dev/null
 +++ b/extras/mods/proximity_voice/NOTICE
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,53 @@
 +Proximity Voice
 +Copyright (C) 2026 valkdz
 +Source: https://github.com/valkdzx/plasmo-voice
@@ -986,6 +986,11 @@ index 0000000000..df0a504fca
 +  (horizon-mod.toml, src/lib.rs, Cargo.toml), the keys' names are in src/voice.rs instead of
 +  language files, and turning voice chat off closes the microphone; so that what follows is
 +  heard, voice packets are numbered from the clock on (src/engine/src/engine.rs).
++  Who hears a voice is as in Plasmo Voice: an activation speaks with its own key until the
++  player chooses otherwise, "As proximity" follows proximity's key too, and one that isn't
++  transitive keeps the voice only from lighter ones of its kind (src/engine/src/engine.rs).
++  The game goes on while the system opens or lists audio devices (src/engine/src/audio.rs,
++  src/voice.rs), and /vc menu opens the menu (src/voice.rs).
 +  The rest is unchanged.
 +
 +-------------------------------------------------------------------------------
@@ -1312,34 +1317,29 @@ index 0000000000..a59ab8a943
 +}
 diff --git a/extras/mods/proximity_voice/src/engine/src/audio.rs b/extras/mods/proximity_voice/src/engine/src/audio.rs
 new file mode 100644
-index 0000000000..a775201512
+index 0000000000..d407a6572d
 --- /dev/null
 +++ b/extras/mods/proximity_voice/src/engine/src/audio.rs
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,226 @@
 +//! The microphone and the speakers, through cpal. A cpal stream may not leave the thread that
 +//! made it, so each lives on a thread of its own until its handle is dropped.
 +use crate::mixer::Mixer;
 +use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 +use cpal::SizedSample;
 +use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-+use std::sync::{Arc, Mutex};
-+use std::thread::JoinHandle;
++use std::sync::{Arc, Mutex, OnceLock};
 +
-+/// An open stream: dropping it closes the stream and ends its thread.
++/// A stream, open or still opening: dropping it closes the stream and ends its thread, which
++/// isn't joined: at process exit the system has ended it already, and joining it then panics.
 +pub struct Stream {
-+    stop: Option<Sender<()>>,
-+    thread: Option<JoinHandle<()>>,
-+    /// The device's name and sample rate.
-+    pub name: String,
-+    pub rate: u32,
++    _stop: Sender<()>,
++    device: Arc<OnceLock<String>>,
 +}
 +
-+impl Drop for Stream {
-+    /// The thread closes its stream and ends on its own. It isn't joined: at process exit the
-+    /// system has ended it already, and joining it then panics.
-+    fn drop(&mut self) {
-+        self.stop.take();
-+        self.thread.take();
++impl Stream {
++    /// The device's name, once it is open.
++    pub fn name(&self) -> Option<String> {
++        self.device.get().cloned()
 +    }
 +}
 +
@@ -1376,40 +1376,42 @@ index 0000000000..a775201512
 +    d.ok_or_else(|| if input { "no microphone".to_string() } else { "no audio output".to_string() })
 +}
 +
-+/// Run `open` on a thread of its own and keep what it opens there.
++/// Run `open` on a thread of its own, keep what it opens there, and tell `opened` its sample
++/// rate or what went wrong. The caller is the game's thread and doesn't wait: macOS opens a
++/// microphone only once the player has answered whether the game may use it.
 +fn spawn(
 +    name: &str,
 +    open: impl FnOnce() -> Result<(cpal::Stream, String, u32), String> + Send + 'static,
-+) -> Result<Stream, String> {
-+    let (ready, ready_rx) = mpsc::channel();
++    opened: impl FnOnce(Result<u32, String>) + Send + 'static,
++) -> Stream {
 +    let (stop, stop_rx): (Sender<()>, Receiver<()>) = mpsc::channel();
-+    let thread = std::thread::Builder::new()
-+        .name(name.into())
-+        .spawn(move || match open() {
-+            Ok((stream, name, rate)) => {
-+                let _ = ready.send(Ok((name, rate)));
-+                // Until the handle drops its sender.
-+                let _ = stop_rx.recv();
-+                drop(stream);
-+            }
-+            Err(e) => {
-+                let _ = ready.send(Err(e));
-+            }
-+        })
-+        .map_err(|e| e.to_string())?;
-+    match ready_rx.recv() {
-+        Ok(Ok((name, rate))) => Ok(Stream { stop: Some(stop), thread: Some(thread), name, rate }),
-+        Ok(Err(e)) => {
-+            let _ = thread.join();
-+            Err(e)
++    let device = Arc::new(OnceLock::new());
++    let opening = device.clone();
++    let thread = std::thread::Builder::new().name(name.into()).spawn(move || match open() {
++        // Let go while it opened: nobody waits for it any more.
++        _ if stop_rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) => {}
++        Ok((stream, name, rate)) => {
++            let _ = opening.set(name);
++            opened(Ok(rate));
++            // Until the handle drops its sender.
++            let _ = stop_rx.recv();
++            drop(stream);
 +        }
-+        Err(_) => Err("the audio thread stopped".into()),
++        Err(e) => opened(Err(e)),
++    });
++    if let Err(e) = thread {
++        eprintln!("Proximity Voice: no thread {name}: {e}");
 +    }
++    Stream { _stop: stop, device }
 +}
 +
 +/// The microphone: blocks of mono samples at its own rate go to `sink`.
-+pub fn capture(wanted: Option<String>, sink: SyncSender<Vec<f32>>) -> Result<Stream, String> {
-+    spawn("proximity-voice-mic", move || {
++pub fn capture(
++    wanted: Option<String>,
++    sink: SyncSender<Vec<f32>>,
++    opened: impl FnOnce(Result<u32, String>) + Send + 'static,
++) -> Stream {
++    let open = move || {
 +        let device = device(true, wanted.as_deref())?;
 +        let name = device.name().unwrap_or_default();
 +        let config = device.default_input_config().map_err(|e| e.to_string())?;
@@ -1427,7 +1429,8 @@ index 0000000000..a775201512
 +        }?;
 +        stream.play().map_err(|e| e.to_string())?;
 +        Ok((stream, name, config.sample_rate().0))
-+    })
++    };
++    spawn("proximity-voice-mic", open, opened)
 +}
 +
 +fn input<T: SizedSample>(
@@ -1457,8 +1460,12 @@ index 0000000000..a775201512
 +}
 +
 +/// The speakers, playing `mixer`.
-+pub fn playback(wanted: Option<String>, mixer: Arc<Mutex<Mixer>>) -> Result<Stream, String> {
-+    spawn("proximity-voice-out", move || {
++pub fn playback(
++    wanted: Option<String>,
++    mixer: Arc<Mutex<Mixer>>,
++    opened: impl FnOnce(Result<u32, String>) + Send + 'static,
++) -> Stream {
++    let open = move || {
 +        let device = device(false, wanted.as_deref())?;
 +        let name = device.name().unwrap_or_default();
 +        let config = device.default_output_config().map_err(|e| e.to_string())?;
@@ -1476,7 +1483,8 @@ index 0000000000..a775201512
 +        }?;
 +        stream.play().map_err(|e| e.to_string())?;
 +        Ok((stream, name, config.sample_rate().0))
-+    })
++    };
++    spawn("proximity-voice-out", open, opened)
 +}
 +
 +fn output<T: SizedSample + cpal::FromSample<f32>>(
@@ -1504,6 +1512,40 @@ index 0000000000..a775201512
 +            None,
 +        )
 +        .map_err(|e| e.to_string())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_device_that_waits_for_the_player_keeps_nobody_waiting() {
++        let (answer, question) = mpsc::channel::<()>();
++        let (tell, told) = mpsc::channel();
++        let open = move || {
++            let _ = question.recv();
++            Err("not allowed".to_string())
++        };
++        let stream = spawn("test", open, move |opened| tell.send(opened).unwrap());
++        // Back here with the question still open.
++        assert_eq!(stream.name(), None);
++        assert!(told.try_recv().is_err());
++        answer.send(()).unwrap();
++        assert_eq!(told.recv().unwrap(), Err("not allowed".to_string()));
++    }
++
++    #[test]
++    fn a_device_let_go_while_it_opened_says_nothing() {
++        let (answer, question) = mpsc::channel::<()>();
++        let (tell, told) = mpsc::channel();
++        let open = move || {
++            let _ = question.recv();
++            Err("unplugged".to_string())
++        };
++        drop(spawn("test", open, move |opened| tell.send(opened).unwrap()));
++        answer.send(()).unwrap();
++        assert!(told.recv().is_err());
++    }
 +}
 diff --git a/extras/mods/proximity_voice/src/engine/src/codec.rs b/extras/mods/proximity_voice/src/engine/src/codec.rs
 new file mode 100644
@@ -1795,10 +1837,10 @@ index 0000000000..5d2734025f
 +}
 diff --git a/extras/mods/proximity_voice/src/engine/src/engine.rs b/extras/mods/proximity_voice/src/engine/src/engine.rs
 new file mode 100644
-index 0000000000..4fbf3434ec
+index 0000000000..3af32e57be
 --- /dev/null
 +++ b/extras/mods/proximity_voice/src/engine/src/engine.rs
-@@ -0,0 +1,1244 @@
+@@ -0,0 +1,1280 @@
 +//! The client: what Plasmo Voice's ModServerConnection, NettyUdpClient, VoiceAudioCapture,
 +//! ClientActivationManager and its audio sources do, for one game thread that hands it the
 +//! channel's payloads, the listener and where sources are.
@@ -1848,23 +1890,25 @@ index 0000000000..4fbf3434ec
 +    PushToTalk,
 +    /// While the microphone is louder than the threshold.
 +    Voice,
-+    /// As proximity does (the default of every other activation).
++    /// As proximity does: with its key, or its voice activation.
 +    Inherit,
 +}
 +
 +impl Mode {
++    /// Its name in the settings file. 0.5.4 wrote "inherit" there without the player's choice,
++    /// and it meant another key: read as no mode.
 +    pub fn name(self) -> &'static str {
 +        match self {
 +            Self::PushToTalk => "ptt",
 +            Self::Voice => "voice",
-+            Self::Inherit => "inherit",
++            Self::Inherit => "as_proximity",
 +        }
 +    }
 +    pub fn parse(s: &str) -> Option<Self> {
 +        Some(match s {
 +            "ptt" => Self::PushToTalk,
 +            "voice" => Self::Voice,
-+            "inherit" => Self::Inherit,
++            "as_proximity" => Self::Inherit,
 +            _ => return None,
 +        })
 +    }
@@ -1894,7 +1938,7 @@ index 0000000000..4fbf3434ec
 +    /// Device names; None is the system's default.
 +    pub input_device: Option<String>,
 +    pub output_device: Option<String>,
-+    /// By activation name; proximity's mode is what `Inherit` follows.
++    /// By activation name. One the player chose nothing for speaks with its own key.
 +    pub activations: HashMap<String, ActivationSettings>,
 +    /// By source line name (`proximity`, `groups`…), 0 to 2: else the line's default.
 +    pub line_volumes: HashMap<String, f32>,
@@ -1948,22 +1992,18 @@ index 0000000000..4fbf3434ec
 +}
 +
 +impl Settings {
-+    /// An activation's settings: proximity speaks with its key, the others as proximity.
++    /// An activation's settings. Each speaks with its own key until the player chooses
++    /// otherwise, as in Plasmo Voice: a voice meant for those nearby never goes to a whole
++    /// group or server on its own.
 +    pub fn activation(&self, name: &str) -> ActivationSettings {
-+        self.activations.get(name).cloned().unwrap_or(ActivationSettings {
-+            mode: if name == proto::PROXIMITY { Mode::PushToTalk } else { Mode::Inherit },
-+            ..Default::default()
-+        })
++        self.activations.get(name).cloned().unwrap_or_default()
 +    }
-+    /// An activation's mode with `Inherit` resolved.
-+    pub fn mode(&self, name: &str) -> Mode {
++    /// Whether the player speaks on `name`: its key is `held`, or the microphone is `loud`.
++    fn speaks(&self, name: &str, held: &HashSet<String>, loud: bool) -> bool {
 +        match self.activation(name).mode {
-+            Mode::Inherit if name != proto::PROXIMITY => match self.activation(proto::PROXIMITY).mode {
-+                Mode::Inherit => Mode::PushToTalk,
-+                m => m,
-+            },
-+            Mode::Inherit => Mode::PushToTalk,
-+            m => m,
++            Mode::Inherit if name != proto::PROXIMITY => self.speaks(proto::PROXIMITY, held, loud),
++            Mode::Voice => loud,
++            _ => held.contains(name),
 +        }
 +    }
 +}
@@ -2115,11 +2155,10 @@ index 0000000000..4fbf3434ec
 +    if d > 0 && a.allows(d) { d } else { a.default_distance }
 +}
 +
-+/// The microphone, the speakers and the encoder of a configured link.
++/// The microphone and the speakers of a configured link.
 +struct Devices {
 +    capture: Option<Stream>,
-+    playback: Option<Stream>,
-+    encoder: Option<JoinHandle<()>>,
++    playback: Stream,
 +}
 +
 +pub struct Engine {
@@ -2435,12 +2474,13 @@ index 0000000000..4fbf3434ec
 +
 +    fn start_devices(&mut self) {
 +        let Some(link) = self.link.clone() else { return };
-+        let mut devices = Devices { capture: None, playback: None, encoder: None };
-+        match audio::playback(self.settings.output_device.clone(), link.mixer.clone()) {
-+            Ok(s) => devices.playback = Some(s),
-+            Err(e) => self.messages.push(format!("Voice chat: can't open the speakers: {e}")),
-+        }
-+        self.devices = Some(devices);
++        let mixer = link.mixer.clone();
++        let playback = audio::playback(self.settings.output_device.clone(), mixer, move |opened| {
++            if let Err(e) = opened {
++                link.error(format!("Voice chat: can't open the speakers: {e}"));
++            }
++        });
++        self.devices = Some(Devices { capture: None, playback });
 +        self.start_microphone();
 +    }
 +
@@ -2450,22 +2490,18 @@ index 0000000000..4fbf3434ec
 +        let Some(voice) = link.voice.lock().unwrap().clone() else { return };
 +        let Some(devices) = &mut self.devices else { return };
 +        devices.capture = None;
-+        devices.encoder = None;
 +        if self.settings.input_disabled || self.settings.deafened {
 +            return;
 +        }
 +        let (sink, blocks) = mpsc::sync_channel(64);
-+        match audio::capture(self.settings.input_device.clone(), sink) {
-+            Ok(s) => {
-+                let (rate, encoder_link) = (s.rate, link.clone());
-+                devices.encoder = std::thread::Builder::new()
++        devices.capture = Some(audio::capture(self.settings.input_device.clone(), sink, move |opened| match opened {
++            Ok(rate) => {
++                let _ = std::thread::Builder::new()
 +                    .name("proximity-voice-encoder".into())
-+                    .spawn(move || encode_loop(encoder_link, voice, blocks, rate))
-+                    .ok();
-+                devices.capture = Some(s);
++                    .spawn(move || encode_loop(link, voice, blocks, rate));
 +            }
-+            Err(e) => self.messages.push(format!("Voice chat: can't open the microphone: {e}")),
-+        }
++            Err(e) => link.error(format!("Voice chat: can't open the microphone: {e}")),
++        }));
 +    }
 +
 +    fn close_link(&mut self) {
@@ -2694,8 +2730,8 @@ index 0000000000..4fbf3434ec
 +            transmitting: link.transmitting.lock().unwrap().clone(),
 +            microphone_db: f32::from_bits(link.microphone_db.load(Ordering::Relaxed)),
 +            speaking,
-+            microphone: self.devices.as_ref().and_then(|d| d.capture.as_ref()).map(|s| s.name.clone()),
-+            speakers: self.devices.as_ref().and_then(|d| d.playback.as_ref()).map(|s| s.name.clone()),
++            microphone: self.devices.as_ref().and_then(|d| d.capture.as_ref()).and_then(Stream::name),
++            speakers: self.devices.as_ref().and_then(|d| d.playback.name()),
 +        }
 +    }
 +
@@ -2843,8 +2879,9 @@ index 0000000000..4fbf3434ec
 +
 +/// The encoder: the microphone's blocks, resampled to the server's rate, cut into 20 ms
 +/// frames and filtered, go out as voice packets of each activation that speaks (heaviest
-+/// first: one that isn't transitive keeps the frame from the lighter ones); the end of each
-+/// stream goes to the server over the game connection (`PlayerAudioEndPacket`).
++/// first: one that isn't transitive keeps the frame from the lighter ones of its kind,
++/// proximity or not); the end of each stream goes to the server over the game connection
++/// (`PlayerAudioEndPacket`).
 +fn encode_loop(link: Arc<Link>, voice: Arc<Voice>, blocks: mpsc::Receiver<Vec<f32>>, device_rate: u32) {
 +    let mut resampler = Resampler::new(device_rate, voice.rate as u32);
 +    let mut pending: Vec<f32> = Vec::new();
@@ -2885,15 +2922,11 @@ index 0000000000..4fbf3434ec
 +            let held = link.held.lock().unwrap().clone();
 +            let mut activations = link.activations.lock().unwrap().clone();
 +            activations.sort_by_key(|a| -a.weight);
-+            let mut blocked = false;
++            let mut blocked = [false; 2];
 +            let mut sending = Vec::new();
 +            for a in &activations {
-+                let wants = allowed
-+                    && !blocked
-+                    && match s.mode(&a.name) {
-+                        crate::engine::Mode::Voice => hangover > 0,
-+                        _ => held.contains(&a.name),
-+                    };
++                let blocked = &mut blocked[usize::from(a.proximity)];
++                let wants = allowed && !*blocked && s.speaks(&a.name, &held, hangover > 0);
 +                let stream = match streams.entry(a.id) {
 +                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
 +                    std::collections::hash_map::Entry::Vacant(e) => {
@@ -2939,9 +2972,7 @@ index 0000000000..4fbf3434ec
 +                    ));
 +                    stream.active = true;
 +                    sending.push(a.name.clone());
-+                    if !a.transitive {
-+                        blocked = true;
-+                    }
++                    *blocked |= !a.transitive;
 +                } else if stream.active {
 +                    stream.sequence += 1;
 +                    link.outgoing.lock().unwrap().push(serverbound::audio_end(stream.sequence, a.id, distance));
@@ -2983,6 +3014,76 @@ index 0000000000..4fbf3434ec
 +        assert!((left - 0.421875 * CENTRE).abs() < 1e-4);
 +    }
 +
++    fn activation(id: u128, name: &str, weight: i32) -> Activation {
++        Activation {
++            id,
++            name: name.into(),
++            translation: String::new(),
++            icon: String::new(),
++            distances: vec![16],
++            default_distance: 16,
++            proximity: name == proto::PROXIMITY,
++            transitive: name == "groups",
++            stereo_supported: false,
++            encoder: None,
++            weight,
++        }
++    }
++
++    /// The activations a loud frame goes out on, by id, with the modes the player chose and the
++    /// keys they hold, on a proxy with Plasmo Voice's groups (8) and broadcast (9) add-ons.
++    fn speaks(modes: &[(&str, Mode)], held: &[&str]) -> Vec<u128> {
++        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
++        server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
++        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
++        socket.connect(server.local_addr().unwrap()).unwrap();
++        let mut settings = Settings::default();
++        for (name, mode) in modes {
++            settings.activations.insert(name.to_string(), ActivationSettings { mode: *mode, ..Default::default() });
++        }
++        let held = held.iter().map(|a| a.to_string()).collect();
++        let link = Arc::new(Link::new(socket, 1, settings, held));
++        link.keepalive.store(now_ms(), Ordering::Relaxed);
++        *link.activations.lock().unwrap() =
++            vec![activation(7, proto::PROXIMITY, 1), activation(8, "groups", 10), activation(9, "broadcast", 12)];
++        let voice = Arc::new(Voice { rate: 48000, frame: 960, aes: None, capture_encoder: None });
++        let (microphone, blocks) = mpsc::channel();
++        microphone.send(vec![0.5; 960]).unwrap();
++        drop(microphone);
++        encode_loop(link.clone(), voice, blocks, 48000);
++        // The last packet: a Mac delivers them a moment after they were sent.
++        link.socket.send(b"!").unwrap();
++        let mut ids = Vec::new();
++        let mut packet = [0; 2048];
++        loop {
++            match server.recv(&mut packet).unwrap() {
++                1 => break,
++                // Before the distance and the stereo flag, at the end.
++                n => ids.push(u128::from_be_bytes(packet[n - 19..n - 3].try_into().unwrap())),
++            }
++        }
++        ids.sort();
++        ids
++    }
++
++    #[test]
++    fn a_voice_goes_where_the_player_speaks_as_in_plasmo_voice() {
++        use Mode::{Inherit, PushToTalk, Voice};
++        // Whoever may broadcast and speaks by voice is heard nearby, not by the whole server.
++        assert_eq!(speaks(&[("proximity", Voice)], &[]), [7]);
++        // The broadcast's own key, and proximity with it: only its own kind keeps a voice from it.
++        assert_eq!(speaks(&[("proximity", Voice)], &["broadcast"]), [7, 9]);
++        assert_eq!(speaks(&[], &["broadcast"]), [9]);
++        assert_eq!(speaks(&[], &["proximity"]), [7]);
++        assert_eq!(speaks(&[], &[]), []);
++        // "As proximity" speaks with proximity's key, as with its voice activation.
++        assert_eq!(speaks(&[("groups", Inherit)], &["proximity"]), [7, 8]);
++        assert_eq!(speaks(&[("groups", Inherit), ("proximity", Voice)], &[]), [7, 8]);
++        assert_eq!(speaks(&[("groups", PushToTalk), ("proximity", Voice)], &[]), [7]);
++        // Two that aren't proximity: the broadcast keeps the voice from the group.
++        assert_eq!(speaks(&[("groups", Voice)], &["broadcast"]), [9]);
++    }
++
 +    #[test]
 +    fn a_microphone_that_opens_again_counts_on() {
 +        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -2991,19 +3092,7 @@ index 0000000000..4fbf3434ec
 +        let held = HashSet::from([proto::PROXIMITY.to_string()]);
 +        let link = Arc::new(Link::new(socket, 1, Settings::default(), held));
 +        link.keepalive.store(now_ms(), Ordering::Relaxed);
-+        link.activations.lock().unwrap().push(Activation {
-+            id: 7,
-+            name: proto::PROXIMITY.into(),
-+            translation: String::new(),
-+            icon: String::new(),
-+            distances: vec![16],
-+            default_distance: 16,
-+            proximity: true,
-+            transitive: false,
-+            stereo_supported: false,
-+            encoder: None,
-+            weight: 0,
-+        });
++        link.activations.lock().unwrap().push(activation(7, proto::PROXIMITY, 1));
 +        let voice = Arc::new(Voice { rate: 48000, frame: 960, aes: None, capture_encoder: None });
 +        let mut numbers = Vec::new();
 +        for _ in 0..2 {
@@ -3022,17 +3111,6 @@ index 0000000000..4fbf3434ec
 +        }
 +        assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
 +        assert_eq!(f32::from_bits(link.microphone_db.load(Ordering::Relaxed)), -100.0);
-+    }
-+
-+    #[test]
-+    fn inherit_follows_proximity() {
-+        let mut s = Settings::default();
-+        assert_eq!(s.mode("proximity"), Mode::PushToTalk);
-+        assert_eq!(s.mode("groups"), Mode::PushToTalk);
-+        s.activations.insert("proximity".into(), ActivationSettings { mode: Mode::Voice, ..Default::default() });
-+        assert_eq!(s.mode("groups"), Mode::Voice);
-+        s.activations.insert("groups".into(), ActivationSettings { mode: Mode::PushToTalk, ..Default::default() });
-+        assert_eq!(s.mode("groups"), Mode::PushToTalk);
 +    }
 +
 +    #[test]
@@ -47344,7 +47422,7 @@ index 0000000000..042a9fea74
 +}
 diff --git a/extras/mods/proximity_voice/src/screen.rs b/extras/mods/proximity_voice/src/screen.rs
 new file mode 100644
-index 0000000000..c353e2a7b5
+index 0000000000..9082a558a8
 --- /dev/null
 +++ b/extras/mods/proximity_voice/src/screen.rs
 @@ -0,0 +1,912 @@
@@ -47488,7 +47566,7 @@ index 0000000000..c353e2a7b5
 +const WHITE: u32 = 0xFFFF_FFFF;
 +const GREY: u32 = 0xFFA0_A0A0;
 +
-+/// Open the screen (from the menu key or `/vc menu`, on the client thread).
++/// Open the screen (on the client thread, with no other open).
 +pub(crate) fn open(host: &mut dyn ClientHost) {
 +    voice::refresh_devices();
 +    voice::with(|e| e.release_keys());
@@ -48262,10 +48340,10 @@ index 0000000000..c353e2a7b5
 +}
 diff --git a/extras/mods/proximity_voice/src/voice.rs b/extras/mods/proximity_voice/src/voice.rs
 new file mode 100644
-index 0000000000..e13548bece
+index 0000000000..2c03dcda91
 --- /dev/null
 +++ b/extras/mods/proximity_voice/src/voice.rs
-@@ -0,0 +1,1080 @@
+@@ -0,0 +1,1101 @@
 +// The game's side of Proximity Voice, on Horizon's mod API: it registers the plugin channel,
 +// hands the server's payloads to the engine (the proximity-voice-engine crate, `src/engine`)
 +// and sends its answers, tells it where the player and the other sources are and what lies
@@ -48411,6 +48489,8 @@ index 0000000000..e13548bece
 +    Bind(String, String),
 +    /// Read the audio devices again.
 +    Devices,
++    /// Open the menu (`/vc menu`: the chat closes only after its line ran).
++    Menu,
 +}
 +
 +#[derive(Default)]
@@ -48569,10 +48649,7 @@ index 0000000000..e13548bece
 +                if let Some(rest) = k.strip_prefix("activation.")
 +                    && let Some((name, field)) = rest.rsplit_once('.')
 +                {
-+                    let a = s.activations.entry(name.to_string()).or_insert_with(|| voice::ActivationSettings {
-+                        mode: if name == voice::proto::PROXIMITY { Mode::PushToTalk } else { Mode::Inherit },
-+                        ..Default::default()
-+                    });
++                    let a = s.activations.entry(name.to_string()).or_default();
 +                    match field {
 +                        "mode" => a.mode = Mode::parse(v).unwrap_or(a.mode),
 +                        "toggle" => a.toggle = b,
@@ -48631,12 +48708,15 @@ index 0000000000..e13548bece
 +    shared.dirty = true;
 +}
 +
-+/// Read the audio devices again, for the menu's lists.
++/// Read the audio devices again, for the menu's lists. Not on the game's thread: macOS names no
++/// microphone before the player has answered whether the game may use it.
 +pub(crate) fn refresh_devices() {
-+    let (inputs, outputs) = (Engine::input_devices(), Engine::output_devices());
-+    let mut shared = shared();
-+    shared.snapshot.inputs = inputs;
-+    shared.snapshot.outputs = outputs;
++    std::thread::spawn(|| {
++        let (inputs, outputs) = (Engine::input_devices(), Engine::output_devices());
++        let mut shared = shared();
++        shared.snapshot.inputs = inputs;
++        shared.snapshot.outputs = outputs;
++    });
 +}
 +
 +pub(crate) fn save_settings(host: &dyn ClientHost, s: Settings) {
@@ -48865,6 +48945,7 @@ index 0000000000..e13548bece
 +                let _ = host.set_keybind(ID, &name, &key, 0);
 +            }
 +            Action::Devices => devices = true,
++            Action::Menu => crate::screen::open(host),
 +        }
 +    }
 +    if devices {
@@ -49234,7 +49315,7 @@ index 0000000000..e13548bece
 +    let reply = match words.as_slice() {
 +        [] => status_line(&*host),
 +        ["menu"] => {
-+            crate::screen::open(host);
++            queue(Action::Menu);
 +            return true;
 +        }
 +        ["debug"] => {
@@ -49345,6 +49426,24 @@ index 0000000000..e13548bece
 +        tr("Menu"),
 +        label(&key_of(host, MENU)),
 +    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_a_mode_the_player_chose_is_kept() {
++        let groups = |text: &str| from_text(text).0.activation("groups");
++        // 0.5.4 wrote this when the player only changed the key's toggle or the distance.
++        let old = groups("activation.groups.mode=inherit\nactivation.groups.toggle=true\n");
++        assert_eq!((old.mode, old.toggle), (Mode::PushToTalk, true));
++        for mode in [Mode::PushToTalk, Mode::Voice, Mode::Inherit] {
++            let mut settings = Settings::default();
++            settings.activations.entry("groups".into()).or_default().mode = mode;
++            assert_eq!(groups(&to_text(&settings, &HudSettings::default())).mode, mode);
++        }
++    }
 +}
 diff --git a/tools/layers.json b/tools/layers.json
 index ae1bd4ec86..ce60cbf4bf 100644
