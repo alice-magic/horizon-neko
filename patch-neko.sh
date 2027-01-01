@@ -56,10 +56,11 @@ git fetch -q --depth 1 origin "$ref"
 git checkout -q --force FETCH_HEAD
 git clean -q -fdx -e target
 # One patch set per Minecraft line, newest first. git apply takes a whole set or
-# nothing, so a set that does not fit leaves the tree untouched.
+# nothing, so a set that does not fit leaves the tree untouched. Horizon's docs change
+# almost daily and no build reads what the patches say there, so they stay as they are.
 applied=""
 for set in $(ls "$here/patches" | sort -rV); do
-  if cat "$here/patches/$set"/*.patch | git apply --whitespace=nowarn - 2>/dev/null; then
+  if cat "$here/patches/$set"/*.patch | git apply --whitespace=nowarn --exclude='docs/*' - 2>/dev/null; then
     applied="$set"
     break
   fi

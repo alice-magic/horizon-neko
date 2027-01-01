@@ -46,9 +46,10 @@ git fetch -q --depth 1 origin %REF% || goto fail
 git checkout -q --force FETCH_HEAD || goto fail
 git clean -q -fdx -e target
 rem One patch set per Minecraft line, newest first. git apply takes a whole set or
-rem nothing, so a set that does not fit leaves the tree untouched.
+rem nothing, so a set that does not fit leaves the tree untouched. Horizon's docs change
+rem almost daily and no build reads what the patches say there, so they stay as they are.
 for /f "usebackq" %%s in (`powershell -NoProfile -Command "Get-ChildItem -Directory -Name '%HERE%\patches' | Sort-Object { [version]$_ } -Descending"`) do (
-  type "%HERE%\patches\%%s\*.patch" 2>nul | git apply --whitespace=nowarn - 2>nul && (
+  type "%HERE%\patches\%%s\*.patch" 2>nul | git apply --whitespace=nowarn "--exclude=docs/*" - 2>nul && (
     echo applied patches\%%s
     goto patched
   )
