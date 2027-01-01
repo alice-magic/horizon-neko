@@ -158,4 +158,15 @@ jobs:
           set -euo pipefail
           notes="Horizon $UPSTREAM (horizon-rust/horizon@$SHA) with the patches in patches/ at ${GITHUB_SHA:0:7}."
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" dist/*
+          # Players get it once its game has started (check.yml).
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" dist/*
+
+  check:
+    needs: [resolve, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions:
+      contents: write
+      issues: write
+    uses: ./.github/workflows/check.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}

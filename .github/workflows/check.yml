@@ -1,0 +1,91 @@
+# Starts a release's game and has it join a server, on each system whose build is required. Until that worked
+# the release is a pre-release, which Neko Launcher's mirror passes over: players only get a game that starts.
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release that was held back, such as nightly-2027-01-01-0632bb9-neko7
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  start:
+    name: start ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, asset: horizon-windows-x64.zip }
+          - { os: ubuntu-22.04, asset: horizon-linux-x86_64.tar.gz }
+          # Not the kind build.yml asks for: in a third of the tries GitHub had none of those free.
+          - { os: macos-26, asset: horizon-macos-arm64.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # For horizon-prepare.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: A screen and graphics in software
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 xvfb libx11-6 libxcursor1 \
+            libxrandr2 libxi6 libxinerama1 libxkbcommon-x11-0 libasound2 libudev1
+      - name: Start it and join a server
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./check.sh "$TAG" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: joined-${{ matrix.asset }}
+          path: joined.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+  release:
+    needs: start
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Let players have it, or say why they don't
+        run: |
+          set -euo pipefail
+          if [[ "${{ needs.start.result }}" == success ]]; then
+            # One that was held back may pass when players have a newer one already. Tags begin with the nightly's date.
+            if newest="$(gh release view --json tagName --jq .tagName)"; then
+              latest=true; if [[ "${TAG:8:10}" < "${newest:8:10}" ]]; then latest=false; fi
+              if gh release edit "$TAG" --prerelease=false --latest=$latest; then
+                [[ $latest == true ]] || echo "::warning::$TAG is not the newest: players get it once Neko Launcher's workflow \"Horizon mirror\" is run with this tag."
+                exit
+              fi
+            fi
+          else
+            # Where only a free runner was missing, the workflow `retry` runs a build again, up to five times.
+            broken="$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion == "failure" or (.conclusion == "cancelled" and (.steps | length) > 0))] | length' || true)"
+            if [[ "$broken" == 0 && "$GITHUB_RUN_ATTEMPT" -lt 6 ]]; then echo "not every system was tried: run it again"; exit 1; fi
+          fi
+          gh issue create --title "$TAG is held back" --body "The game of this release was not seen to start and join a server on every system, or the release could not be changed: $RUN. Players keep the release before it. Run the workflow \`check\` with this tag to try again; \`gh release edit $TAG --prerelease=false --latest\` gives it to players as it is."
+          exit 1

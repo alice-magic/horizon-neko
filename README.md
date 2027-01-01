@@ -115,10 +115,16 @@ that has no release yet, needs no new revision.
 
 Horizon keeps its last nightlies as releases named after their dates. To build one of those,
 for example to give a Minecraft line that has moved on a new revision, run the workflow by
-hand with `nightly` set to that release (`nightly-2026-12-20`).
+hand with `nightly` set to that release (`nightly-2026-12-20`). The newest nightly stays the
+latest release, so Neko Launcher's workflow "Horizon mirror" has to be run with the new tag then.
 
 Before anything is built, the workflow checks that a patch set applies to the nightly. If
 none does, it opens an issue named after that nightly and builds nothing.
+
+A release is a pre-release until [`check.yml`](.github/workflows/check.yml) has started its game
+on Windows, Linux and macOS and had it join a server. Neko Launcher passes pre-releases over, so
+players keep the build they have when a new one doesn't start; an issue then says which, and how
+to try again.
 
 ## License
 

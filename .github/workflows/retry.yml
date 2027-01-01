@@ -26,6 +26,8 @@ jobs:
           # No runner: cancelled without one step done.
           jobs="$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100")"
           waiting="$(jq -r '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name] | join(", ")' <<<"$jobs")"
-          broken="$(jq -r '[.jobs[] | select(.conclusion == "failure" and .name != "release") | .name] | join(", ")' <<<"$jobs")"
-          echo "no runner: ${waiting:-none}; failed: ${broken:-none}"
-          if [[ -n "$waiting" && -z "$broken" ]]; then gh run rerun "$RUN" --failed; fi
+          broken="$(jq -r '[.jobs[] | select(.conclusion == "failure" and .name != "release" and .name != "check / release") | .name] | join(", ")' <<<"$jobs")"
+          # Once the check has given the release to players, running a client again would take it back.
+          released="$(jq -r 'any(.jobs[]; .name == "check / release" and .conclusion == "success")' <<<"$jobs")"
+          echo "no runner: ${waiting:-none}; failed: ${broken:-none}; with players: $released"
+          if [[ -n "$waiting" && -z "$broken" && "$released" == false ]]; then gh run rerun "$RUN" --failed; fi
