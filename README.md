@@ -11,6 +11,8 @@ Revision 5 grants the enabled Figura Wasm mod (id `figura`, manifest property `n
 
 Revision 6 backports Horizon's thread CPU-time budget fix to Minecraft 26.3 (upstream commit 5dd059f27b). A descheduled game thread keeps its hook budget, with the existing CPU budget and wall-clock backstop still enforced. Minecraft 26.4 already contains this fix.
 
+Revision 8 stops a mod for a hook's wall-clock time only after 60 seconds, not after 5 (Minecraft 26.4): a file that a busy disk kept waiting for longer than that stopped Figura until the next start. The budget of 100 ms of CPU time is as before.
+
 The 2026-12-20 upstream archives expired. Rebuilding that version uses the Neko 4 archives with their pinned SHA256SUMS digest.
 
 Launcher environment variables:

@@ -1,0 +1,39 @@
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index 7ddb803c57..f5bf2b2593 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -552,7 +552,9 @@ thread_local! {
+ /// A test's budget for non-load calls in this process, in epoch ticks (about 1 ms each); 0 keeps
+ /// a hook's 100. Process-wide: the calls it covers run on the game's own threads.
+ pub(crate) static CALL_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+-const WALL_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(5);
++/// Long enough for a busy disk: reading one small file can take seconds, and a mod stopped for that
++/// stays stopped until the next start. What loops spends its CPU budget long before.
++const WALL_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(60);
+ fn thread_cpu() -> Option<std::time::Duration> {
+     #[cfg(unix)]
+     {
+diff --git a/crates/horizon-mod-wasm/src/runtime_tests.rs b/crates/horizon-mod-wasm/src/runtime_tests.rs
+index 80e05303a9..7a769c088c 100644
+--- a/crates/horizon-mod-wasm/src/runtime_tests.rs
++++ b/crates/horizon-mod-wasm/src/runtime_tests.rs
+@@ -2538,12 +2538,18 @@ fn hook_budget_counts_cpu_time_not_wall_time() {
+         Some(Duration::from_millis(100)),
+         Duration::from_millis(100)
+     ));
++    // A file read that a busy disk held up for seconds doesn't stop the group.
++    assert!(deadline_continue(
++        100,
++        Some(Duration::from_millis(2)),
++        Duration::from_secs(8)
++    ));
+     // The wall-clock backstop interrupts at the next guest epoch check after a host call returns;
+     // it cannot end a synchronous host call while it is blocked.
+     assert!(!deadline_continue(
+         100,
+         Some(Duration::ZERO),
+-        Duration::from_secs(5)
++        WALL_BACKSTOP
+     ));
+     // Without a thread CPU clock, wall time decides as before.
+     assert!(!deadline_continue(100, None, Duration::from_millis(100)));
